@@ -1,108 +1,110 @@
 # transcriptor
 
-Turn a meeting recording (video or audio) into a complete transcript with named speakers.
+A local web app that turns a meeting recording (video or audio) into a complete transcript
+with named speakers. You upload a recording, choose a transcription engine, and read,
+correct and download the result. Transcripts are stored in Postgres.
 
-The whole recording is sent to the transcription engine in **one request**. Splitting a
-recording into pieces is what makes speakers get mixed up: speaker labels are assigned
-per request, so each piece numbers its speakers on its own.
+The whole recording is sent to the engine in **one request**. Splitting a recording into
+pieces is what makes speakers get mixed up: speaker labels are assigned per request, so
+each piece numbers its speakers on its own. A recording longer than an engine's limit is
+rejected for that engine instead of being split.
 
-## Setup
+## Run it
 
-Requirements: [uv](https://docs.astral.sh/uv/) and `ffmpeg`.
-
-```bash
-uv sync
-```
-
-Create an API key at <https://www.assemblyai.com/dashboard> and export it:
+Requirements: Docker with Compose.
 
 ```bash
-export ASSEMBLYAI_API_KEY=<your key>
+cp .env.example .env
 ```
 
-## Transcribe a meeting
+Add the API key of each engine you want to use to `.env`, then:
 
 ```bash
-uv run transcriptor transcribe recordings/weekly.mp4 --participants "Gary, María, Juan"
+docker compose up --build
 ```
 
-This writes three files next to the recording (or into `--out-dir`):
+Open <http://127.0.0.1:3000>. The app and the database only listen on `127.0.0.1`.
 
-| File | Purpose |
-| --- | --- |
-| `weekly.md` | The transcript to read: time, speaker and text for every turn |
-| `weekly.transcript.json` | Source of truth: utterances, stable speaker labels, names |
-| `weekly.raw.json` | The engine's untouched response, so a paid request never has to be repeated |
+To try the whole flow without spending API credit, set `ENABLE_DEMO_ENGINE=1` in `.env`:
+it adds an engine that returns a canned transcript and contacts no provider.
 
-Options:
+## Engines
 
-- `--participants "Name, Name"`: the engine matches these names to voices using what is
-  said in the meeting ("thanks, María"). A name nobody says cannot be matched. Matching is
-  best effort: if it fails, the transcript is still written and you name the speakers yourself.
-- `--language es`: spoken language code. Defaults to Spanish.
-- `--force`: transcribe again and replace an existing transcript.
-- `--resume JOB_ID`: collect a job submitted by an earlier run instead of uploading again.
+| Engine | Price per hour | Longest recording | Matches participant names |
+| --- | --- | --- | --- |
+| AssemblyAI (Universal-3.5 Pro) | $0.23 | 10 h | Yes |
+| Soniox (stt-async-v6) | $0.10 | 5 h | No |
+| Gemini Transcribe (gemini-3.5-transcribe) | $0.30 | 30 min | No |
 
-## If a run is interrupted
+Prices and limits were read from each provider's documentation on 2026-11-11. An engine
+without its API key shows as not configured and cannot be selected.
 
-The job id is printed as soon as the recording is submitted. A network error while waiting
-is retried, and if the wait is given up the command prints how to continue. The job keeps
-running on AssemblyAI, so collecting it does not upload or charge again:
+## Naming speakers
 
-```bash
-uv run transcriptor transcribe recordings/weekly.mp4 --resume <job id>
-```
+Diarization separates voices into labels (`A`, `B`, `spk_1`). Names are a layer on top of
+the labels, so naming a speaker never changes the transcribed text and costs nothing.
 
-The output directory is checked before anything is uploaded, and the engine's response is
-saved to `weekly.raw.json` before it is interpreted.
+- With AssemblyAI you can list the participants when uploading. It matches names to voices
+  from what is said in the meeting ("thanks, María"); a name nobody says cannot be matched.
+  Matching is best effort: if it fails, the transcript is still saved.
+- For any engine, the recording page shows each speaker with their longest quotes so you
+  can recognise who is who, and lets you type or correct the names. If an engine split one
+  person into two labels, give both labels the same name.
+
+## If something is interrupted
+
+The provider's job id is stored as soon as a recording is submitted, and the provider's
+raw response is stored before it is interpreted.
+
+- A network error while waiting is retried.
+- If the wait is given up, the recording is marked failed and offers **Collect again**,
+  which fetches the finished job without uploading or paying again.
+- If the app restarts, unfinished recordings continue on start.
+
+Gemini is the exception: it has no job to collect, so collecting again re-runs and re-bills
+that transcription (at most 30 minutes of audio).
 
 ## Where your recording goes
 
-The audio and the transcript are stored on AssemblyAI's servers under your account; this
-tool does not delete them. According to AssemblyAI's
-[retention policy](https://www.assemblyai.com/docs/data-retention-and-model-training),
-uploaded audio is deleted within 24 to 48 hours and transcripts after 30 days unless you
-delete them earlier. The same page explains how to opt out of model training.
+Uploaded recordings stay in the `media` Docker volume. The extracted audio is sent to the
+engine you choose and is stored on that provider's servers under your account; this app
+does not delete it there.
 
-## Name or correct the speakers
+- AssemblyAI deletes uploaded audio within 24 to 48 hours and transcripts after 30 days
+  ([retention policy](https://www.assemblyai.com/docs/data-retention-and-model-training)).
+- Soniox keeps uploaded files until you delete them, or for 30 days.
+- Use Gemini's paid tier for work meetings: on the free tier Google may use the content to
+  improve its products.
 
-Diarization separates voices into labels (`A`, `B`, `C`). Names are a layer on top of the
-labels, so naming a speaker never changes the transcribed text and costs nothing.
+## Development
 
-List the speakers with their longest quotes to recognise who is who:
-
-```bash
-uv run transcriptor speakers recordings/weekly.transcript.json
-```
-
-```text
-A  Gary - 41 turns, 00:18:22 talking
-    [00:03:10] Hoy revisamos el plan de despliegue...
-B  (unnamed) - 37 turns, 00:12:05 talking
-    [00:05:42] Tengo dudas sobre la migración...
-```
-
-Assign or fix names, and the Markdown is regenerated:
+Requirements: [Bun](https://bun.sh) 1.4 and `ffmpeg`.
 
 ```bash
-uv run transcriptor speakers recordings/weekly.transcript.json "B=María López" A=Gary
+bun install
+docker compose up -d db
+DATABASE_URL=postgres://transcriptor:transcriptor@127.0.0.1:5433/transcriptor bun run dev
 ```
 
-If the engine split one person into two labels, give both labels the same name.
-
-## How it works
-
-1. `ffmpeg` extracts the audio track as mono 16 kHz MP3, the format AssemblyAI recommends.
-2. The file is uploaded once and transcribed with speaker diarization (Universal-3.5 Pro).
-3. The response becomes a `Transcript`, saved as JSON and rendered to Markdown.
-4. With `--participants`, a second request matches names to the speaker labels. The labels
-   in the transcript never change, so a wrong match is fixed with `speakers`.
-
-The engine sits behind the `TranscriptionEngine` port in `src/transcriptor/ports.py`. Adding
-another provider means writing one adapter in `src/transcriptor/engines/`.
-
-## Tests
+Checks:
 
 ```bash
-uv run pytest
+bun run typecheck
+TEST_DATABASE_URL=postgres://transcriptor:transcriptor@127.0.0.1:5433/transcriptor_test bun run test
 ```
+
+`TEST_DATABASE_URL` must point to a disposable database: the storage tests empty its
+tables. Without it, the Postgres tests are skipped.
+
+## How it is built
+
+- `src/transcription/` — the domain: the transcript model, the engine port, the storage
+  port and the pipeline that processes one recording.
+- `src/engines/` — one adapter per provider, sharing `support.ts` for provider calls and
+  for waiting on a paid job. Adding a provider means writing one adapter and registering it.
+- `src/audio/` — `ffmpeg` extracts mono 16 kHz MP3; `ffprobe` reads the duration.
+- `src/storage/` — the Postgres store and its migrations.
+- `src/http/` — the JSON API; `contract.ts` is shared with the UI.
+- `src/web/` — the React UI, served and bundled by Bun.
+
+TypeScript 7 (the Go-based compiler) checks the types; Bun runs the code directly.

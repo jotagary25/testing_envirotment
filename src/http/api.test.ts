@@ -1,0 +1,245 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MemoryRecordingStore } from "../storage/memory.ts";
+import { createApiRoutes } from "./api.ts";
+import type { EngineOption, RecordingDetail, RecordingSummary } from "./contract.ts";
+
+const HOUR = 60 * 60 * 1000;
+const ENGINES: EngineOption[] = [
+  { id: "assemblyai", label: "AssemblyAI", maxDurationMs: 10 * HOUR, pricePerHourUsd: 0.23, supportsNameMatching: true, configured: true },
+  { id: "soniox", label: "Soniox", maxDurationMs: 5 * HOUR, pricePerHourUsd: 0.1, supportsNameMatching: false, configured: false },
+  { id: "gemini", label: "Gemini Transcribe", maxDurationMs: HOUR / 2, pricePerHourUsd: 0.3, supportsNameMatching: false, configured: true },
+];
+const utterances = [
+  { speaker: "A", startMs: 0, endMs: 4_000, text: "Buenos días." },
+  { speaker: "B", startMs: 4_000, endMs: 9_000, text: "Hola, empecemos." },
+];
+
+let mediaDir: string;
+let server: ReturnType<typeof Bun.serve>;
+let store: MemoryRecordingStore;
+let started: string[];
+let probe: (path: string) => Promise<number>;
+
+beforeAll(async () => {
+  mediaDir = await mkdtemp(join(tmpdir(), "transcriptor-api-"));
+});
+afterAll(async () => {
+  await server?.stop(true);
+  await rm(mediaDir, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  await server?.stop(true);
+  await rm(mediaDir, { recursive: true, force: true });
+  store = new MemoryRecordingStore();
+  started = [];
+  probe = async () => 47 * 60 * 1000;
+  server = Bun.serve({
+    port: 0,
+    routes: createApiRoutes({
+      store,
+      engines: { options: () => ENGINES },
+      startProcessing: id => void started.push(id),
+      probeDurationMs: path => probe(path),
+      mediaDir,
+    }),
+    fetch: () => new Response("Not found", { status: 404 }),
+  });
+});
+
+const api = (path: string, init?: RequestInit) => fetch(new URL(path, server.url), init);
+
+function upload(fields: Record<string, string> = {}, file: File | null = new File(["media-bytes"], "Weekly sync (1).mp4")) {
+  const form = new FormData();
+  if (file) form.set("file", file);
+  for (const [key, value] of Object.entries(fields)) form.set(key, value);
+  return api("/api/recordings", { method: "POST", body: form });
+}
+
+async function completedRecording() {
+  const { id } = await store.create({
+    filename: "weekly.mp4",
+    mediaPath: "/media/weekly.mp4",
+    engine: "assemblyai",
+    language: "es",
+    participants: ["Gary"],
+    durationMs: 9_000,
+  });
+  await store.saveTranscript(id, { utterances, speakerNames: { A: "Gary" }, durationMs: 9_000 });
+  return id;
+}
+
+const storedFiles = async () => (await readdir(mediaDir, { recursive: true }).catch(() => [])).filter(name => name.includes("."));
+
+describe("engines", () => {
+  test("lists every engine with its limits and whether it is configured", async () => {
+    expect(await (await api("/api/engines")).json()).toEqual(ENGINES);
+  });
+});
+
+describe("uploading a recording", () => {
+  test("stores the file, queues the recording and starts processing it", async () => {
+    const response = await upload({ engine: "assemblyai", language: "en", participants: " Gary , María ,, " });
+    const summary = (await response.json()) as RecordingSummary;
+
+    expect(response.status).toBe(201);
+    expect(summary).toMatchObject({ filename: "Weekly sync (1).mp4", engine: "assemblyai", language: "en", status: "queued", durationMs: 47 * 60 * 1000, resumable: false });
+    expect(started).toEqual([summary.id]);
+    const recording = await store.get(summary.id);
+    expect(recording!.participants).toEqual(["Gary", "María"]);
+    expect(await Bun.file(recording!.mediaPath).text()).toBe("media-bytes");
+    expect(recording!.mediaPath.startsWith(mediaDir)).toBe(true);
+  });
+
+  test("defaults to AssemblyAI in Spanish", async () => {
+    const summary = (await (await upload()).json()) as RecordingSummary;
+
+    expect(summary).toMatchObject({ engine: "assemblyai", language: "es" });
+  });
+
+  test("a request without a file is rejected", async () => {
+    const response = await upload({}, null);
+
+    expect(response.status).toBe(400);
+    expect(await store.list()).toEqual([]);
+  });
+
+  test("an engine without its API key is rejected", async () => {
+    const response = await upload({ engine: "soniox" });
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain("API key");
+    expect(started).toEqual([]);
+  });
+
+  test("an unknown engine is rejected", async () => {
+    expect((await upload({ engine: "whisper" })).status).toBe(400);
+  });
+
+  test("a recording longer than the engine's limit is rejected before anything is sent", async () => {
+    const response = await upload({ engine: "gemini" });
+    const { error } = (await response.json()) as { error: string };
+
+    expect(response.status).toBe(400);
+    expect(error).toContain("Gemini Transcribe");
+    expect(error).toContain("30 min");
+    expect(error).toContain("47 min");
+    expect(await store.list()).toEqual([]);
+    expect(started).toEqual([]);
+    expect(await storedFiles()).toEqual([]);
+  });
+
+  test("a file that is not a recording is rejected and not kept", async () => {
+    probe = async () => {
+      throw new Error("notes.txt is not a readable audio or video file");
+    };
+
+    const response = await upload();
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain("not a readable audio or video file");
+    expect(await storedFiles()).toEqual([]);
+  });
+});
+
+describe("reading recordings", () => {
+  test("lists recordings newest first", async () => {
+    await upload();
+    const second = (await (await upload()).json()) as RecordingSummary;
+
+    const list = (await (await api("/api/recordings")).json()) as RecordingSummary[];
+
+    expect(list).toHaveLength(2);
+    expect(list[0]!.id).toBe(second.id);
+  });
+
+  test("a completed recording comes with its speakers and utterances", async () => {
+    const id = await completedRecording();
+
+    const detail = (await (await api(`/api/recordings/${id}`)).json()) as RecordingDetail;
+
+    expect(detail).toMatchObject({ id, status: "completed", participants: ["Gary"], utterances });
+    expect(detail.speakers).toEqual([
+      { label: "A", name: "Gary", turns: 1, talkMs: 4_000, samples: [utterances[0]!] },
+      { label: "B", name: null, turns: 1, talkMs: 5_000, samples: [utterances[1]!] },
+    ]);
+  });
+
+  test("an unknown recording is not found", async () => {
+    expect((await api("/api/recordings/nope")).status).toBe(404);
+  });
+
+  test("the transcript downloads as Markdown", async () => {
+    const id = await completedRecording();
+
+    const response = await api(`/api/recordings/${id}/markdown`);
+
+    expect(response.headers.get("content-type")).toContain("text/markdown");
+    expect(response.headers.get("content-disposition")).toContain('filename="weekly.md"');
+    expect(await response.text()).toContain("**[00:00:00] Gary:** Buenos días.");
+  });
+});
+
+describe("naming speakers", () => {
+  const rename = (id: string, names: unknown) =>
+    api(`/api/recordings/${id}/speakers`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ names }) });
+
+  test("names are saved and the text is untouched", async () => {
+    const id = await completedRecording();
+
+    const detail = (await (await rename(id, { B: "María López", A: "" })).json()) as RecordingDetail;
+
+    expect(detail.speakers.map(speaker => [speaker.label, speaker.name])).toEqual([["A", null], ["B", "María López"]]);
+    expect(detail.utterances).toEqual(utterances);
+    expect(await store.getTranscript(id)).toEqual({ utterances, speakerNames: { B: "María López" } });
+  });
+
+  test("an unknown label is rejected and nothing changes", async () => {
+    const id = await completedRecording();
+
+    const response = await rename(id, { Z: "Nobody" });
+
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { error: string }).error).toContain("Labels in this transcript: A, B");
+    expect((await store.getTranscript(id)).speakerNames).toEqual({ A: "Gary" });
+  });
+
+  test("a malformed request is rejected", async () => {
+    const id = await completedRecording();
+
+    expect((await rename(id, { A: 42 })).status).toBe(400);
+    expect((await rename(id, "Gary")).status).toBe(400);
+  });
+
+  test("a recording that is not completed cannot be named yet", async () => {
+    const summary = (await (await upload()).json()) as RecordingSummary;
+
+    expect((await rename(summary.id, { A: "Gary" })).status).toBe(409);
+  });
+});
+
+describe("collecting a job again", () => {
+  test("a failed recording with a submitted job is processed again", async () => {
+    const summary = (await (await upload()).json()) as RecordingSummary;
+    await store.setJob(summary.id, "job-1");
+    await store.setStatus(summary.id, "failed", "AssemblyAI unreachable");
+    started.length = 0;
+    expect(((await (await api(`/api/recordings/${summary.id}`)).json()) as RecordingDetail).resumable).toBe(true);
+
+    const response = await api(`/api/recordings/${summary.id}/resume`, { method: "POST" });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "transcribing", error: null, resumable: false });
+    expect(started).toEqual([summary.id]);
+  });
+
+  test("a recording without a job to collect is refused", async () => {
+    const summary = (await (await upload()).json()) as RecordingSummary;
+    started.length = 0;
+
+    expect((await api(`/api/recordings/${summary.id}/resume`, { method: "POST" })).status).toBe(409);
+    expect(started).toEqual([]);
+  });
+});
