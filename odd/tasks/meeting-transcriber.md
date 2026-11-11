@@ -19,10 +19,10 @@ Branch: `feat/meeting-transcriber`. Delivery: local commits only (no remote, so 
 
 ## Tasks
 
-- [ ] T1 — Transcript model, Markdown rendering, JSON storage, speaker naming (S1, S3, S5) — inline
-- [ ] T2 — Audio extraction with ffmpeg (S1) — inline
-- [ ] T3 — AssemblyAI engine adapter (S1, S2, S3, S4) — inline
-- [ ] T4 — CLI and README (S1–S5) — inline
+- [x] T1 — Transcript model, Markdown rendering, JSON storage, speaker naming (S1, S3, S5) — inline — `209cb32`
+- [x] T2 — Audio extraction with ffmpeg (S1) — inline — `443a77c`
+- [x] T3 — AssemblyAI engine adapter (S1, S2, S3, S4) — inline — `321e156`
+- [x] T4 — CLI and README (S1–S5) — inline — `0ecb9c0`
 
 Route evidence: each unit is small and depends on T1's model, so no writer trigger fires.
 
@@ -32,3 +32,7 @@ Route evidence: each unit is small and depends on T1's model, so no writer trigg
 - **L2 (2026-11-11, user, verbatim):** "esta bien. te dejo a cargo como hacer para que la diarización puede identificar a los hablantes con su nombre, o que yo pueda nombrarlo por ejemplo como un prompt introductorio nose, no se como funciona esto, pero me gustaría que la transcripción también pueda identificarlo o quizas una agente para pulir el resultado final con un modelo sencillo donde pueda decirle por ejemplo hablante A es X persona, modificalo, etc... nose. Estoy deacerudo con el consumo por API, pero estas seguro de usar AssemblyAI? nunca habia oido hablar de ello."
 - **L3 (2026-11-11, research):** Chunking caused the speaker confusion: diarization labels are per request. Gemini's dedicated model caps diarized requests at 30 min. AssemblyAI verified from its docs: `POST /v2/upload` (raw binary) → `POST /v2/transcript` with `speech_models: ["universal-3-5-pro"]`, `speaker_labels: true`, `language_code: "es"` → poll `GET /v2/transcript/{id}`. Speaker identification: `speech_understanding.request.speaker_identification` with `speaker_type: "name"` and `speakers: [{name}]`; the response `mapping` is `{label: name}` and utterance `speaker` values are replaced by names. Names are inferred from the conversation content, so a name never spoken cannot be assigned.
 - **L4 (2026-11-11, decision):** Engine sits behind a port so ElevenLabs Scribe v3 can be added for an A/B test on a real meeting. No independent diarization benchmark exists for current versions.
+- **L5 (2026-11-11, evidence):** RED observed before each unit (collection error on the missing module), then GREEN. `uv run pytest`: 21 passed. Smoke run of the installed `transcriptor` command: `--help`, missing key (exit 1), missing media (exit 1), malformed assignment (exit 2). Audio format follows AssemblyAI's downsampling guide: mono 16 kHz MP3 at 128 kbps.
+- **L6 (2026-11-11, pending proof):** No request has been made to the real AssemblyAI API: no key is available in this environment. The adapter is verified only against a fake HTTP transport built from the documented request and response shapes. First real run needs the user's `ASSEMBLYAI_API_KEY`.
+- **L7 (2026-11-11, review):** `gentle-ai review assess` on `209cb32..321e156`: risk `high`, reason `process_boundary` (ffmpeg subprocess in `src/transcriptor/audio.py`), `review_due: true`. Native review awaits the user's consent.
+- **Next step:** user creates an AssemblyAI key and runs one real meeting; then add an ElevenLabs Scribe v3 adapter to A/B test diarization on the same recording.
