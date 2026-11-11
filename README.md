@@ -37,9 +37,32 @@ This writes three files next to the recording (or into `--out-dir`):
 Options:
 
 - `--participants "Name, Name"`: the engine matches these names to voices using what is
-  said in the meeting ("thanks, María"). A name nobody says cannot be matched.
+  said in the meeting ("thanks, María"). A name nobody says cannot be matched. Matching is
+  best effort: if it fails, the transcript is still written and you name the speakers yourself.
 - `--language es`: spoken language code. Defaults to Spanish.
 - `--force`: transcribe again and replace an existing transcript.
+- `--resume JOB_ID`: collect a job submitted by an earlier run instead of uploading again.
+
+## If a run is interrupted
+
+The job id is printed as soon as the recording is submitted. A network error while waiting
+is retried, and if the wait is given up the command prints how to continue. The job keeps
+running on AssemblyAI, so collecting it does not upload or charge again:
+
+```bash
+uv run transcriptor transcribe recordings/weekly.mp4 --resume <job id>
+```
+
+The output directory is checked before anything is uploaded, and the engine's response is
+saved to `weekly.raw.json` before it is interpreted.
+
+## Where your recording goes
+
+The audio and the transcript are stored on AssemblyAI's servers under your account; this
+tool does not delete them. According to AssemblyAI's
+[retention policy](https://www.assemblyai.com/docs/data-retention-and-model-training),
+uploaded audio is deleted within 24 to 48 hours and transcripts after 30 days unless you
+delete them earlier. The same page explains how to opt out of model training.
 
 ## Name or correct the speakers
 
@@ -72,6 +95,8 @@ If the engine split one person into two labels, give both labels the same name.
 1. `ffmpeg` extracts the audio track as mono 16 kHz MP3, the format AssemblyAI recommends.
 2. The file is uploaded once and transcribed with speaker diarization (Universal-3.5 Pro).
 3. The response becomes a `Transcript`, saved as JSON and rendered to Markdown.
+4. With `--participants`, a second request matches names to the speaker labels. The labels
+   in the transcript never change, so a wrong match is fixed with `speakers`.
 
 The engine sits behind the `TranscriptionEngine` port in `src/transcriptor/ports.py`. Adding
 another provider means writing one adapter in `src/transcriptor/engines/`.
