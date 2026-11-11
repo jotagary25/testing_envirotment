@@ -12,7 +12,7 @@ import type {
 import { UNFINISHED_STATUSES } from "../transcription/recordings.ts";
 import type { SpeakerNames } from "../transcription/transcript.ts";
 
-const MIGRATIONS: ReadonlyArray<{ id: string; statements: string }> = [
+const MIGRATIONS = (): ReadonlyArray<{ id: string; statements: string }> => [
   {
     id: "001_recordings",
     statements: `
@@ -49,12 +49,22 @@ const MIGRATIONS: ReadonlyArray<{ id: string; statements: string }> = [
       );
     `,
   },
+  { id: "002_decode_json_text_columns", statements: DECODE_JSON_TEXT_COLUMNS },
 ];
+
+/**
+ * The first version wrote JSON columns as JSON text inside jsonb (a jsonb string holding
+ * the document). This turns such values into the document itself; other rows are left alone.
+ */
+export const DECODE_JSON_TEXT_COLUMNS = `
+  UPDATE recordings SET participants = (participants #>> '{}')::jsonb WHERE jsonb_typeof(participants) = 'string';
+  UPDATE recordings SET raw_response = (raw_response #>> '{}')::jsonb WHERE jsonb_typeof(raw_response) = 'string';
+`;
 
 /** Apply every migration that has not run yet, each in its own transaction. */
 export async function migrate(sql: SQL): Promise<void> {
   await sql`CREATE TABLE IF NOT EXISTS schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const migration of MIGRATIONS) {
+  for (const migration of MIGRATIONS()) {
     await sql.begin(async tx => {
       await tx`SELECT pg_advisory_xact_lock(727274)`;
       const [applied] = await tx`SELECT 1 FROM schema_migrations WHERE id = ${migration.id}`;
@@ -113,7 +123,7 @@ export class PostgresRecordingStore implements RecordingStore {
     const [row] = await this.#sql`
       INSERT INTO recordings (filename, media_path, engine, language, participants, duration_ms)
       VALUES (${recording.filename}, ${recording.mediaPath}, ${recording.engine}, ${recording.language},
-              ${JSON.stringify(recording.participants)}::jsonb, ${recording.durationMs})
+              ${JSON.stringify(recording.participants)}::text::jsonb, ${recording.durationMs})
       RETURNING *`;
     return toRecording(row as RecordingRow);
   }
@@ -142,7 +152,7 @@ export class PostgresRecordingStore implements RecordingStore {
   }
 
   async saveRawResponse(id: string, raw: unknown): Promise<void> {
-    await this.#sql`UPDATE recordings SET raw_response = ${JSON.stringify(raw)}::jsonb, updated_at = now() WHERE id = ${id}`;
+    await this.#sql`UPDATE recordings SET raw_response = ${JSON.stringify(raw)}::text::jsonb, updated_at = now() WHERE id = ${id}`;
   }
 
   async getRawResponse(id: string): Promise<unknown> {

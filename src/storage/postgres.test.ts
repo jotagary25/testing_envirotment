@@ -1,6 +1,6 @@
 import { SQL } from "bun";
-import { afterAll, describe, test } from "bun:test";
-import { PostgresRecordingStore, migrate } from "./postgres.ts";
+import { afterAll, describe, expect, test } from "bun:test";
+import { DECODE_JSON_TEXT_COLUMNS, PostgresRecordingStore, migrate } from "./postgres.ts";
 import { describeRecordingStore } from "./store-contract.ts";
 
 // Point TEST_DATABASE_URL at a disposable database: every test empties its tables.
@@ -20,6 +20,47 @@ if (!url) {
   const sql = new SQL(url);
   await migrate(sql);
   afterAll(() => sql.close());
+
+  describe("PostgresRecordingStore JSON columns", () => {
+    const sample = { filename: "a.mp4", mediaPath: "/m/a.mp4", engine: "assemblyai" as const, language: "es", participants: ["Gary"], durationMs: 1 };
+
+    test("participants and the raw response are stored as real JSON, not as JSON text", async () => {
+      await sql`TRUNCATE recordings CASCADE`;
+      const store = new PostgresRecordingStore(sql);
+      const { id } = await store.create(sample);
+      await store.saveRawResponse(id, { utterances: [{ text: "hola" }] });
+
+      const [row] = await sql`
+        SELECT jsonb_typeof(participants) AS participants, jsonb_typeof(raw_response) AS raw,
+               raw_response -> 'utterances' -> 0 ->> 'text' AS first_text
+        FROM recordings WHERE id = ${id}`;
+
+      expect(row).toEqual({ participants: "array", raw: "object", first_text: "hola" });
+    });
+
+    test("rows written as JSON text by the first version are decoded without losing anything", async () => {
+      await sql`TRUNCATE recordings CASCADE`;
+      const raw = { id: "job-1", utterances: [{ text: "¿qué tal?", words: [{ text: "¿qué", start: 1 }] }] };
+      await sql`
+        INSERT INTO recordings (filename, media_path, engine, language, participants, raw_response)
+        VALUES ('old.mp4', '/m/old.mp4', 'assemblyai', 'es', to_jsonb(${JSON.stringify(["Gary", "María"])}::text), to_jsonb(${JSON.stringify(raw)}::text))`;
+      await sql`
+        INSERT INTO recordings (filename, media_path, engine, language)
+        VALUES ('pending.mp4', '/m/pending.mp4', 'soniox', 'es')`;
+
+      await sql.unsafe(DECODE_JSON_TEXT_COLUMNS);
+      await sql.unsafe(DECODE_JSON_TEXT_COLUMNS);
+
+      const store = new PostgresRecordingStore(sql);
+      const [pending, old] = await store.list();
+      expect(old!.participants).toEqual(["Gary", "María"]);
+      expect(await store.getRawResponse(old!.id)).toEqual(raw);
+      expect(pending!.participants).toEqual([]);
+      expect(await store.getRawResponse(pending!.id)).toBeNull();
+      const types = await sql`SELECT jsonb_typeof(participants) AS p, jsonb_typeof(raw_response) AS r FROM recordings ORDER BY seq`;
+      expect(types).toEqual([{ p: "array", r: "object" }, { p: "array", r: null }]);
+    });
+  });
 
   describeRecordingStore("PostgresRecordingStore", async () => {
     await sql`TRUNCATE recordings CASCADE`;
