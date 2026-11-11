@@ -13,6 +13,10 @@
  *        400 when a label is not in the transcript
  *   POST /api/recordings/:id/resume        -> RecordingSummary     collect a submitted job again
  *   GET  /api/recordings/:id/markdown      -> text/markdown download
+ *   GET  /api/recordings/:id/media         -> the uploaded recording, for playback (supports Range requests)
+ *        404 when the file is no longer on disk
+ *   GET  /api/recordings/:id/subtitles.vtt -> text/vtt subtitles built from the transcript with the current
+ *        speaker names; 409 until the recording is completed
  */
 
 import type { EngineId } from "../transcription/engine.ts";
