@@ -1,14 +1,6 @@
-__pycache__/
-*.pyc
-.venv/
-.pytest_cache/
+node_modules/
 dist/
-*.egg-info/
-
-# Secrets
 .env
-
-# Meeting media and generated transcripts never belong in the repository
+# Meeting media never belongs in the repository
+data/
 recordings/
-*.transcript.json
-*.raw.json
