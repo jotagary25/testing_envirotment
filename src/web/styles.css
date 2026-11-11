@@ -198,6 +198,17 @@ legend {
   cursor: not-allowed;
 }
 
+a.button {
+  display: inline-block;
+  text-decoration: none;
+}
+
+/* A toggle that is off reads as an outline; the same colours work in light and dark. */
+.button[aria-pressed="false"] {
+  background: transparent;
+  color: var(--accent);
+}
+
 /* Engine picker */
 .engines {
   display: flex;
@@ -301,8 +312,7 @@ td:first-child {
 }
 
 /* Recording detail */
-.overview__title,
-.transcript__title {
+.overview__title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -319,6 +329,33 @@ td:first-child {
 .facts dt {
   color: var(--muted);
   font-size: 0.85rem;
+}
+
+.player__video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 70vh;
+  background: #000;
+  border-radius: var(--radius);
+}
+
+.collapsible > summary {
+  cursor: pointer;
+}
+
+.collapsible > summary h3 {
+  display: inline;
+  margin-right: 0.5rem;
+}
+
+.collapsible[open] > summary {
+  margin-bottom: var(--gap);
+}
+
+.collapsible__detail {
+  color: var(--muted);
+  font-size: 0.9rem;
 }
 
 .speakers {

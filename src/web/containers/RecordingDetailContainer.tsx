@@ -2,16 +2,20 @@ import { useCallback, useState } from "react";
 import type { RecordingDetail, SpeakerView } from "../../http/contract.ts";
 import { errorMessage, type ApiClient } from "../api/client.ts";
 import { ErrorMessage } from "../components/atoms/ErrorMessage.tsx";
+import { Player } from "../components/organisms/Player.tsx";
 import { RecordingOverview } from "../components/organisms/RecordingOverview.tsx";
 import { SpeakersPanel } from "../components/organisms/SpeakersPanel.tsx";
 import { Transcript } from "../components/organisms/Transcript.tsx";
 import { isInProgress } from "../format.ts";
+import type { ReadTextTrack } from "../text-track.ts";
 import { intervalScheduler, usePolledResource, type Scheduler } from "./usePolledResource.ts";
 
 interface RecordingDetailContainerProps {
   api: ApiClient;
   recordingId: string;
   schedule?: Scheduler | undefined;
+  /** Defaults to the browser's own text tracks. */
+  textTrackOf?: ReadTextTrack | undefined;
 }
 
 type DraftNames = Record<string, string>;
@@ -30,9 +34,15 @@ function editedNames(speakers: readonly SpeakerView[], drafts: DraftNames): Draf
 
 /**
  * Loads one recording and follows it until it is completed or failed; then
- * lets the user name its speakers, or collect a failed job again.
+ * lets the user play it with subtitles, name its speakers and read or download
+ * the transcript, or collect a failed job again.
  */
-export function RecordingDetailContainer({ api, recordingId, schedule = intervalScheduler }: RecordingDetailContainerProps) {
+export function RecordingDetailContainer({
+  api,
+  recordingId,
+  schedule = intervalScheduler,
+  textTrackOf,
+}: RecordingDetailContainerProps) {
   const load = useCallback(() => api.getRecording(recordingId), [api, recordingId]);
   const recording = usePolledResource(load, stillTranscribing, schedule);
 
@@ -41,6 +51,8 @@ export function RecordingDetailContainer({ api, recordingId, schedule = interval
   const [saveError, setSaveError] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
+  const [subtitlesOn, setSubtitlesOn] = useState(true);
+  const [playbackFailed, setPlaybackFailed] = useState(false);
 
   const detail = recording.value;
   const edited = detail ? editedNames(detail.speakers, draftNames) : {};
@@ -82,9 +94,20 @@ export function RecordingDetailContainer({ api, recordingId, schedule = interval
             resuming={resuming}
             resumeError={resumeError}
             onResume={() => void resume()}
+            markdownUrl={detail.status === "completed" ? api.markdownUrl(recordingId) : undefined}
           />
           {detail.status === "completed" && (
             <>
+              <Player
+                mediaUrl={api.mediaUrl(recordingId)}
+                subtitlesUrl={api.subtitlesUrl(recordingId, detail.speakers)}
+                language={detail.language}
+                subtitlesOn={subtitlesOn}
+                playbackFailed={playbackFailed}
+                onSubtitlesToggle={() => setSubtitlesOn(on => !on)}
+                onPlaybackFailed={() => setPlaybackFailed(true)}
+                textTrackOf={textTrackOf}
+              />
               <SpeakersPanel
                 speakers={detail.speakers}
                 draftNames={draftNames}
@@ -94,11 +117,7 @@ export function RecordingDetailContainer({ api, recordingId, schedule = interval
                 onNameChange={(label, name) => setDraftNames(drafts => ({ ...drafts, [label]: name }))}
                 onSave={() => void saveNames()}
               />
-              <Transcript
-                utterances={detail.utterances}
-                speakers={detail.speakers}
-                markdownUrl={api.markdownUrl(recordingId)}
-              />
+              <Transcript utterances={detail.utterances} speakers={detail.speakers} />
             </>
           )}
         </>

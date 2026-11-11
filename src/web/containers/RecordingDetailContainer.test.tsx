@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { RecordingDetail } from "../../http/contract.ts";
 import { createApiClient } from "../api/client.ts";
-import { detail, fakeServer, manualScheduler } from "../test/fakes.ts";
+import { detail, fakeServer, fakeTextTracks, manualScheduler } from "../test/fakes.ts";
 import { RecordingDetailContainer } from "./RecordingDetailContainer.tsx";
 
 type Answer = { status?: number; body: unknown };
@@ -11,11 +11,41 @@ function renderDetail(initial: RecordingDetail, routes: Record<string, Answer | 
   const state = { detail: initial };
   const server = fakeServer({ "GET /api/recordings/rec-1": () => ({ body: state.detail }), ...routes });
   const clock = manualScheduler();
+  const subtitles = fakeTextTracks();
   const view = render(
-    <RecordingDetailContainer api={createApiClient(server.fetch)} recordingId="rec-1" schedule={clock.schedule} />,
+    <RecordingDetailContainer
+      api={createApiClient(server.fetch)}
+      recordingId="rec-1"
+      schedule={clock.schedule}
+      textTrackOf={subtitles.textTrackOf}
+    />,
   );
-  return { state, server, clock, view };
+  return { state, server, clock, subtitles, view };
 }
+
+/** The player's elements as they are now; the subtitle track is looked up again because it may be replaced. */
+async function findPlayer() {
+  const region = await screen.findByRole("region", { name: "Player" });
+  const video = region.querySelector("video");
+  const track = region.querySelector("track");
+  if (!video || !track) throw new Error("The player has no video with a subtitle track.");
+  return { video, track };
+}
+
+const subtitlesButton = () => screen.getByRole("button", { name: "Subtitles" });
+
+/** The collapsible section under a heading. */
+async function findSection(title: string) {
+  const section = (await screen.findByRole("heading", { name: title })).closest("details");
+  if (!section) throw new Error(`"${title}" is not a collapsible section.`);
+  return section;
+}
+
+const allNamed = () => {
+  const recording = detail();
+  recording.speakers = recording.speakers.map(speaker => ({ ...speaker, name: speaker.name ?? "Bruno" }));
+  return recording;
+};
 
 const transcriptLines = async () =>
   within(await screen.findByRole("list", { name: "Transcript" }))
@@ -31,6 +61,15 @@ describe("a recording in progress", () => {
     expect(await screen.findByRole("heading", { name: "standup.mp4" })).toBeDefined();
     expect(screen.getByText("assemblyai")).toBeDefined();
     expect(screen.getByText("Extracting audio")).toBeDefined();
+  });
+
+  test("offers no player, download, speakers or transcript yet", async () => {
+    const { view } = renderDetail(inProgress("transcribing"));
+    await screen.findByText("Transcribing");
+
+    expect(view.container.querySelector("video")).toBeNull();
+    expect(view.container.querySelector("details")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Download Markdown" })).toBeNull();
   });
 
   test("refreshes every 3 seconds until it is completed", async () => {
@@ -119,11 +158,117 @@ describe("a completed recording", () => {
     expect(named.getByLabelText<HTMLInputElement>("Name").value).toBe("Ana");
   });
 
-  test("links to the Markdown download", async () => {
+  test("offers the Markdown download in the overview, without expanding anything", async () => {
     renderDetail(detail());
 
-    const link = await screen.findByRole("link", { name: "Download Markdown" });
+    const overview = (await screen.findByRole("heading", { name: "standup.mp4" })).closest("section");
+    if (!overview) throw new Error("The overview is not a section.");
+    const link = await within(overview).findByRole("link", { name: "Download Markdown" });
     expect(link.getAttribute("href")).toBe("/api/recordings/rec-1/markdown");
+    expect(link.hasAttribute("download")).toBe(true);
+    expect(link.closest("details")).toBeNull();
+  });
+
+  test("plays the stored recording with subtitles in the recording's language, shown by default", async () => {
+    renderDetail(detail());
+
+    const { video, track } = await findPlayer();
+    expect(video.getAttribute("src")).toBe("/api/recordings/rec-1/media");
+    expect(video.hasAttribute("controls")).toBe(true);
+    expect(video.getAttribute("preload")).toBe("metadata");
+    expect(track.getAttribute("kind")).toBe("subtitles");
+    expect(track.getAttribute("srclang")).toBe("es");
+    expect(track.hasAttribute("default")).toBe(true);
+    expect(track.getAttribute("src")).toStartWith("/api/recordings/rec-1/subtitles.vtt?v=");
+  });
+
+  test("the Subtitles button hides the subtitles and shows them again", async () => {
+    const { subtitles } = renderDetail(detail());
+    const { track } = await findPlayer();
+    expect(subtitlesButton().getAttribute("aria-pressed")).toBe("true");
+    expect(subtitlesButton().textContent).toBe("Subtitles on");
+    expect(subtitles.modeOf(track)).toBe("showing");
+
+    fireEvent.click(subtitlesButton());
+
+    expect(subtitlesButton().getAttribute("aria-pressed")).toBe("false");
+    expect(subtitlesButton().textContent).toBe("Subtitles off");
+    expect(subtitles.modeOf(track)).toBe("hidden");
+
+    fireEvent.click(subtitlesButton());
+
+    expect(subtitlesButton().getAttribute("aria-pressed")).toBe("true");
+    expect(subtitles.modeOf(track)).toBe("showing");
+  });
+
+  test("reloads the subtitles when names are saved and keeps them turned off", async () => {
+    const { subtitles } = renderDetail(detail(), { "PUT /api/recordings/rec-1/speakers": { body: allNamed() } });
+    const before = (await findPlayer()).track.getAttribute("src");
+    fireEvent.click(subtitlesButton());
+
+    const speaker = within(screen.getByRole("group", { name: "Speaker B" }));
+    fireEvent.change(speaker.getByLabelText("Name"), { target: { value: "Bruno" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save names" }));
+
+    await waitFor(async () => expect((await findPlayer()).track.getAttribute("src")).not.toBe(before));
+    const { track } = await findPlayer();
+    expect(track.getAttribute("src")).toStartWith("/api/recordings/rec-1/subtitles.vtt?v=");
+    expect(subtitles.modeOf(track)).toBe("hidden");
+    expect(subtitlesButton().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  test("says so when the browser cannot play the file and hides the Subtitles button", async () => {
+    renderDetail(detail());
+    const { video } = await findPlayer();
+
+    fireEvent.error(video);
+
+    expect(
+      screen.getByText("This browser cannot play this file format. The transcript is still available below."),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Subtitles" })).toBeNull();
+  });
+
+  test("opens the speakers section while a speaker has no name, and says what the quotes are", async () => {
+    renderDetail(detail());
+
+    const speakers = await findSection("Speakers");
+    expect(speakers.open).toBe(true);
+    expect(speakers.querySelector("summary")?.textContent).toContain("2 detected");
+    expect(
+      screen.getByText("The quotes are each speaker's longest lines, shown to help you recognise the voice.", {
+        exact: false,
+      }),
+    ).toBeDefined();
+  });
+
+  test("closes the speakers section when every speaker is named", async () => {
+    renderDetail(allNamed());
+
+    expect((await findSection("Speakers")).open).toBe(false);
+  });
+
+  test("clips a long sample quote to 200 characters and an ellipsis, never the transcript", async () => {
+    const long = "We agreed to move the release to Thursday. ".repeat(6).trim();
+    const recording = detail();
+    recording.speakers = recording.speakers.map(speaker =>
+      speaker.label === "B" ? { ...speaker, samples: [{ speaker: "B", startMs: 9_000, endMs: 13_000, text: long }] } : speaker,
+    );
+    recording.utterances = [{ speaker: "B", startMs: 9_000, endMs: 13_000, text: long }];
+    renderDetail(recording);
+
+    const speaker = within(await screen.findByRole("group", { name: "Speaker B" }));
+    expect(long.length).toBeGreaterThan(200);
+    expect(speaker.getByRole("listitem").textContent).toBe(`[00:00:09] ${long.slice(0, 200)}…`);
+    expect(await transcriptLines()).toEqual([`[00:00:09] Speaker B: ${long}`]);
+  });
+
+  test("keeps the transcript collapsed and shows how many turns it has", async () => {
+    renderDetail(detail());
+
+    const transcript = await findSection("Transcript");
+    expect(transcript.open).toBe(false);
+    expect(transcript.querySelector("summary")?.textContent).toContain("3 turns");
   });
 
   test("saves all edited names in one request and re-renders from the answer", async () => {

@@ -10,6 +10,7 @@ import type {
   RecordingDetail,
   RecordingSummary,
   RenameSpeakersRequest,
+  SpeakerView,
 } from "../../http/contract.ts";
 
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -30,6 +31,13 @@ export interface ApiClient {
   renameSpeakers(id: string, names: RenameSpeakersRequest["names"]): Promise<RecordingDetail>;
   resumeRecording(id: string): Promise<RecordingSummary>;
   markdownUrl(id: string): string;
+  /** The uploaded recording, for playback. */
+  mediaUrl(id: string): string;
+  /**
+   * The subtitles, which carry the speaker names. The address changes whenever
+   * a name changes, so the browser loads them again instead of reusing the old ones.
+   */
+  subtitlesUrl(id: string, speakers: readonly SpeakerView[]): string;
 }
 
 export function createApiClient(fetchFrom: Fetch = (url, init) => fetch(url, init)): ApiClient {
@@ -73,7 +81,24 @@ export function createApiClient(fetchFrom: Fetch = (url, init) => fetch(url, ini
     resumeRecording: id => request(`${recordingUrl(id)}/resume`, { method: "POST" }),
 
     markdownUrl: id => `${recordingUrl(id)}/markdown`,
+
+    mediaUrl: id => `${recordingUrl(id)}/media`,
+
+    subtitlesUrl: (id, speakers) => `${recordingUrl(id)}/subtitles.vtt?v=${namesVersion(speakers)}`,
   };
+}
+
+/**
+ * A short fingerprint of the current speaker names (32-bit FNV-1a, in hex).
+ * It only has to differ when a name differs; the names themselves stay out of the address.
+ */
+function namesVersion(speakers: readonly SpeakerView[]): string {
+  const names = JSON.stringify(speakers.map(speaker => [speaker.label, speaker.name ?? ""]));
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < names.length; index++) {
+    hash = Math.imul(hash ^ names.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
 }
 
 function isApiError(body: unknown): body is ApiError {

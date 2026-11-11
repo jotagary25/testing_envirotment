@@ -1,5 +1,5 @@
 import type { SpeakerView } from "../../../http/contract.ts";
-import { formatDuration } from "../../format.ts";
+import { clipQuote, countOf, formatDuration } from "../../format.ts";
 import { Timestamp } from "../atoms/Timestamp.tsx";
 import { TextField } from "./TextField.tsx";
 
@@ -10,19 +10,19 @@ interface SpeakerCardProps {
   onNameChange(name: string): void;
 }
 
-/** One speaker: an editable name next to the figures and quotes that help recognise who it is. */
+/** One speaker: an editable name next to the figures and the clipped quotes that help recognise who it is. */
 export function SpeakerCard({ speaker, name, onNameChange }: SpeakerCardProps) {
   return (
     <fieldset className="speaker">
       <legend>{`Speaker ${speaker.label}`}</legend>
       <p className="speaker__figures">
-        {`${speaker.turns} ${speaker.turns === 1 ? "turn" : "turns"} · ${formatDuration(speaker.talkMs)}`}
+        {`${countOf(speaker.turns, "turn")} · ${formatDuration(speaker.talkMs)}`}
       </p>
       <TextField label="Name" value={name} onChange={onNameChange} placeholder="Unnamed" />
       <ul className="speaker__samples">
         {speaker.samples.map(sample => (
           <li key={sample.startMs}>
-            <Timestamp milliseconds={sample.startMs} /> {sample.text}
+            <Timestamp milliseconds={sample.startMs} /> {clipQuote(sample.text)}
           </li>
         ))}
       </ul>

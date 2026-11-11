@@ -1,11 +1,12 @@
 /**
- * Test doubles for the three things the UI reaches outside itself for:
- * the HTTP server, the polling clock, and the browser's media decoder.
+ * Test doubles for the things the UI reaches outside itself for: the HTTP
+ * server, the polling clock, the browser's media decoder and its text tracks.
  */
 
 import type { EngineOption, RecordingDetail, RecordingSummary } from "../../http/contract.ts";
 import type { Fetch } from "../api/client.ts";
 import type { Scheduler } from "../containers/usePolledResource.ts";
+import type { ReadTextTrack, SubtitleTrack } from "../text-track.ts";
 
 export interface RecordedRequest {
   method: string;
@@ -65,6 +66,25 @@ export function manualScheduler() {
     running: () => [...polls.values()],
     tick: () => [...polls.keys()].forEach(poll => poll()),
   };
+}
+
+/**
+ * Text tracks that keep the mode they are given, one per `<track>` element.
+ * A track starts as the browser would start it: showing when it is the default.
+ */
+export function fakeTextTracks() {
+  const tracks = new Map<HTMLTrackElement, SubtitleTrack>();
+
+  const textTrackOf: ReadTextTrack = element => {
+    let track = tracks.get(element);
+    if (!track) {
+      track = { mode: element.hasAttribute("default") ? "showing" : "disabled" };
+      tracks.set(element, track);
+    }
+    return track;
+  };
+
+  return { textTrackOf, modeOf: (element: HTMLTrackElement) => textTrackOf(element).mode };
 }
 
 const MINUTE_MS = 60_000;

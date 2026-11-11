@@ -20,6 +20,20 @@ export function formatDuration(milliseconds: number): string {
   return parts.join(" ") || "0 s";
 }
 
+/** "1 turn", "3 turns". */
+export function countOf(count: number, singular: string): string {
+  return `${count} ${count === 1 ? singular : `${singular}s`}`;
+}
+
+export const QUOTE_MAX_CHARACTERS = 200;
+
+/** A sample quote cut to its first 200 characters, with an ellipsis when something was cut. */
+export function clipQuote(text: string): string {
+  const characters = Array.from(text);
+  if (characters.length <= QUOTE_MAX_CHARACTERS) return text;
+  return `${characters.slice(0, QUOTE_MAX_CHARACTERS).join("")}…`;
+}
+
 export function formatPricePerHour(usd: number): string {
   return `$${usd.toFixed(2)}/hour`;
 }

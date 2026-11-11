@@ -1,6 +1,7 @@
 import type { RecordingSummary } from "../../../http/contract.ts";
 import { formatDateTime, formatDuration, isInProgress } from "../../format.ts";
 import { Button } from "../atoms/Button.tsx";
+import { ButtonLink } from "../atoms/ButtonLink.tsx";
 import { ErrorMessage } from "../atoms/ErrorMessage.tsx";
 import { StatusBadge } from "../atoms/StatusBadge.tsx";
 
@@ -9,10 +10,15 @@ interface RecordingOverviewProps {
   resuming: boolean;
   resumeError: string | null;
   onResume(): void;
+  /** Where the transcript downloads from as Markdown; only a completed recording has one. */
+  markdownUrl?: string | undefined;
 }
 
-/** What a recording is and how its transcription is going, with the way out when it failed. */
-export function RecordingOverview({ recording, resuming, resumeError, onResume }: RecordingOverviewProps) {
+/**
+ * What a recording is and how its transcription is going, with the Markdown
+ * download once it is completed and the way out when it failed.
+ */
+export function RecordingOverview({ recording, resuming, resumeError, onResume, markdownUrl }: RecordingOverviewProps) {
   return (
     <section className="card stack">
       <div className="overview__title">
@@ -40,6 +46,14 @@ export function RecordingOverview({ recording, resuming, resumeError, onResume }
           <dd>{formatDateTime(recording.createdAt)}</dd>
         </div>
       </dl>
+
+      {markdownUrl && (
+        <div>
+          <ButtonLink href={markdownUrl} download>
+            Download Markdown
+          </ButtonLink>
+        </div>
+      )}
 
       {isInProgress(recording.status) && <p className="hint">This page refreshes every few seconds.</p>}
 
