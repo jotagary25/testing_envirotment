@@ -39,6 +39,19 @@ it adds an engine that returns a canned transcript and contacts no provider.
 Prices and limits were read from each provider's documentation on 2026-11-11. An engine
 without its API key shows as not configured and cannot be selected.
 
+## Watching a recording
+
+A completed recording plays in its page from the file you uploaded, with subtitles built
+from the transcript. The **Subtitles** button turns them on and off, the transcript sits
+in a collapsible section, and **Download Markdown** saves it as a file.
+
+- Subtitles are cut into short cues and timed from the engine's word timings, so they
+  follow the speech inside long turns. They show the current speaker names and update
+  when you rename a speaker.
+- Playback depends on what your browser can decode. MP4 (H.264/AAC), WebM and common
+  audio formats play; a format the browser cannot play (often MKV) still gets its
+  transcript, and the page says so.
+
 ## Naming speakers
 
 Diarization separates voices into labels (`A`, `B`, `spk_1`). Names are a layer on top of
