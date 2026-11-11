@@ -48,17 +48,24 @@ if (!url) {
         INSERT INTO recordings (filename, media_path, engine, language)
         VALUES ('pending.mp4', '/m/pending.mp4', 'soniox', 'es')`;
 
+      // Text that JSON accepts but jsonb rejects (a NUL escape) must not abort the migration, and so the start-up.
+      const undecodable = { text: "a\u0000b" };
+      await sql`
+        INSERT INTO recordings (filename, media_path, engine, language, raw_response)
+        VALUES ('nul.mp4', '/m/nul.mp4', 'assemblyai', 'es', to_jsonb(${JSON.stringify(undecodable)}::text))`;
+
       await sql.unsafe(DECODE_JSON_TEXT_COLUMNS);
       await sql.unsafe(DECODE_JSON_TEXT_COLUMNS);
 
       const store = new PostgresRecordingStore(sql);
-      const [pending, old] = await store.list();
+      const [kept, pending, old] = await store.list();
+      expect(await store.getRawResponse(kept!.id)).toEqual(undecodable);
       expect(old!.participants).toEqual(["Gary", "María"]);
       expect(await store.getRawResponse(old!.id)).toEqual(raw);
       expect(pending!.participants).toEqual([]);
       expect(await store.getRawResponse(pending!.id)).toBeNull();
       const types = await sql`SELECT jsonb_typeof(participants) AS p, jsonb_typeof(raw_response) AS r FROM recordings ORDER BY seq`;
-      expect(types).toEqual([{ p: "array", r: "object" }, { p: "array", r: null }]);
+      expect(types).toEqual([{ p: "array", r: "object" }, { p: "array", r: null }, { p: "array", r: "string" }]);
     });
   });
 

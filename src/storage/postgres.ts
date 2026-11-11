@@ -55,10 +55,15 @@ const MIGRATIONS = (): ReadonlyArray<{ id: string; statements: string }> => [
 /**
  * The first version wrote JSON columns as JSON text inside jsonb (a jsonb string holding
  * the document). This turns such values into the document itself; other rows are left alone.
+ *
+ * Text that JSON accepts but jsonb rejects (a NUL or lone-surrogate escape) is skipped
+ * instead of aborting the migration: that row stays as text, which the store still reads.
  */
 export const DECODE_JSON_TEXT_COLUMNS = `
-  UPDATE recordings SET participants = (participants #>> '{}')::jsonb WHERE jsonb_typeof(participants) = 'string';
-  UPDATE recordings SET raw_response = (raw_response #>> '{}')::jsonb WHERE jsonb_typeof(raw_response) = 'string';
+  UPDATE recordings SET participants = (participants #>> '{}')::jsonb
+  WHERE jsonb_typeof(participants) = 'string' AND pg_input_is_valid(participants #>> '{}', 'jsonb');
+  UPDATE recordings SET raw_response = (raw_response #>> '{}')::jsonb
+  WHERE jsonb_typeof(raw_response) = 'string' AND pg_input_is_valid(raw_response #>> '{}', 'jsonb');
 `;
 
 /** Apply every migration that has not run yet, each in its own transaction. */
