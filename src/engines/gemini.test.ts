@@ -225,9 +225,20 @@ describe("GeminiEngine", () => {
 
       expect(engine.parse(raw)).toEqual({
         utterances: [
-          { speaker: "spk_1", startMs: 100, endMs: 900, text: "Hola a todos." },
-          { speaker: "spk_2", startMs: 1200, endMs: 2000, text: "Buenos días." },
-          { speaker: "spk_1", startMs: 62250, endMs: 63000, text: "Empezamos." },
+          {
+            speaker: "spk_1", startMs: 100, endMs: 900, text: "Hola a todos.",
+            // Word timings are kept with each turn, for subtitles.
+            words: [
+              { text: "Hola", startMs: 100, endMs: 400 },
+              { text: "a", startMs: 450, endMs: 500 },
+              { text: "todos.", startMs: 500, endMs: 900 },
+            ],
+          },
+          {
+            speaker: "spk_2", startMs: 1200, endMs: 2000, text: "Buenos días.",
+            words: [{ text: "Buenos", startMs: 1200, endMs: 1500 }, { text: "días.", startMs: 1500, endMs: 2000 }],
+          },
+          { speaker: "spk_1", startMs: 62250, endMs: 63000, text: "Empezamos.", words: [{ text: "Empezamos.", startMs: 62250, endMs: 63000 }] },
         ],
         durationMs: null,
       });

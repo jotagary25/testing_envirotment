@@ -12,6 +12,8 @@ export interface EngineRegistry {
   options(): EngineOption[];
   /** The engine, or undefined when it does not exist or is not configured. */
   get(id: EngineId): TranscriptionEngine | undefined;
+  /** Interprets a stored response of that engine. Needs no API key, so it works for unconfigured engines too. */
+  parser(id: EngineId): Pick<TranscriptionEngine, "parse"> | undefined;
 }
 
 type Environment = Record<string, string | undefined>;
@@ -32,5 +34,6 @@ export function createEngineRegistry(environment: Environment): EngineRegistry {
   return {
     options: () => entries.map(({ engine, configured }) => ({ ...engine.description, configured })),
     get: id => entries.find(({ engine, configured }) => configured && engine.description.id === id)?.engine,
+    parser: id => entries.find(({ engine }) => engine.description.id === id)?.engine,
   };
 }

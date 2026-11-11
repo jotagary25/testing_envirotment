@@ -22,6 +22,7 @@ let server: ReturnType<typeof Bun.serve>;
 let store: MemoryRecordingStore;
 let started: string[];
 let probe: (path: string) => Promise<number>;
+let wordTimings: Array<Array<{ text: string; startMs: number; endMs: number }>> | null;
 
 beforeAll(async () => {
   mediaDir = await mkdtemp(join(tmpdir(), "transcriptor-api-"));
@@ -36,11 +37,20 @@ beforeEach(async () => {
   store = new MemoryRecordingStore();
   started = [];
   probe = async () => 47 * 60 * 1000;
+  wordTimings = null;
   server = Bun.serve({
     port: 0,
     routes: createApiRoutes({
       store,
-      engines: { options: () => ENGINES },
+      engines: {
+        options: () => ENGINES,
+        parser: () => ({
+          parse: raw => {
+            if (!wordTimings || !raw) throw new Error("no stored response");
+            return { utterances: utterances.map((item, index) => ({ ...item, words: wordTimings![index] })), durationMs: null };
+          },
+        }),
+      },
       startProcessing: id => void started.push(id),
       probeDurationMs: path => probe(path),
       mediaDir,
@@ -179,6 +189,63 @@ describe("reading recordings", () => {
     expect(response.headers.get("content-type")).toContain("text/markdown");
     expect(response.headers.get("content-disposition")).toContain('filename="weekly.md"');
     expect(await response.text()).toContain("**[00:00:00] Gary:** Buenos días.");
+  });
+});
+
+describe("playing a recording", () => {
+  async function recordingWithMedia() {
+    const summary = (await (await upload()).json()) as RecordingSummary;
+    await store.saveTranscript(summary.id, { utterances, speakerNames: { A: "Gary" }, durationMs: 9_000 });
+    return summary.id;
+  }
+
+  test("the uploaded recording is served for playback, including partial requests", async () => {
+    const id = await recordingWithMedia();
+
+    const whole = await api(`/api/recordings/${id}/media`);
+    const part = await api(`/api/recordings/${id}/media`, { headers: { range: "bytes=6-10" } });
+
+    expect(await whole.text()).toBe("media-bytes");
+    expect(part.status).toBe(206);
+    expect(await part.text()).toBe("bytes");
+  });
+
+  test("a recording whose file is gone is not found", async () => {
+    const id = await completedRecording();
+
+    expect((await api(`/api/recordings/${id}/media`)).status).toBe(404);
+  });
+
+  test("subtitles carry the current speaker names", async () => {
+    const id = await completedRecording();
+
+    const response = await api(`/api/recordings/${id}/subtitles.vtt`);
+    const vtt = await response.text();
+
+    expect(response.headers.get("content-type")).toContain("text/vtt");
+    expect(vtt.startsWith("WEBVTT")).toBe(true);
+    expect(vtt).toContain("00:00:00.000 --> 00:00:04.000\nGary: Buenos días.");
+    expect(vtt).toContain("Speaker B: Hola, empecemos.");
+  });
+
+  test("subtitles use the provider's word timings when the stored response has them", async () => {
+    const id = await completedRecording();
+    await store.saveRawResponse(id, { stored: true });
+    wordTimings = [
+      [{ text: "Buenos", startMs: 100, endMs: 900 }, { text: "días.", startMs: 1_000, endMs: 3_500 }],
+      [{ text: "Hola,", startMs: 4_200, endMs: 4_800 }, { text: "empecemos.", startMs: 5_000, endMs: 8_700 }],
+    ];
+
+    const vtt = await (await api(`/api/recordings/${id}/subtitles.vtt`)).text();
+
+    expect(vtt).toContain("00:00:00.100 --> 00:00:03.500\nGary: Buenos días.");
+    expect(vtt).toContain("00:00:04.200 --> 00:00:08.700\nSpeaker B: Hola, empecemos.");
+  });
+
+  test("subtitles are refused until the transcript is ready", async () => {
+    const summary = (await (await upload()).json()) as RecordingSummary;
+
+    expect((await api(`/api/recordings/${summary.id}/subtitles.vtt`)).status).toBe(409);
   });
 });
 

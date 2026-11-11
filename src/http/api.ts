@@ -2,7 +2,9 @@
 
 import { rm } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import type { EngineId, EngineResult, EngineUtterance } from "../transcription/engine.ts";
 import type { Recording, RecordingStore } from "../transcription/recordings.ts";
+import { buildCues, renderWebVtt } from "../transcription/subtitles.ts";
 import {
   UnknownSpeakerError,
   nameSpeakers,
@@ -14,7 +16,11 @@ import type { EngineOption, RecordingDetail, RecordingSummary } from "./contract
 
 export interface ApiDependencies {
   store: RecordingStore;
-  engines: { options(): EngineOption[] };
+  engines: {
+    options(): EngineOption[];
+    /** Interprets a stored provider response, to recover word timings for subtitles. */
+    parser?(id: EngineId): { parse(raw: unknown): EngineResult } | undefined;
+  };
   /** Starts the transcription pipeline in the background. Must not throw. */
   startProcessing(id: string): void;
   probeDurationMs(mediaPath: string): Promise<number>;
@@ -180,6 +186,51 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     });
   }
 
+  /** Serves the uploaded recording. Range requests let the player seek without downloading the whole file. */
+  async function media(request: Bun.BunRequest<"/api/recordings/:id/media">): Promise<Response> {
+    const recording = await find(request.params.id);
+    const file = Bun.file(recording.mediaPath);
+    if (!(await file.exists())) throw new HttpError(404, "The recording file is no longer available.");
+    const headers = { "accept-ranges": "bytes", "content-type": file.type || "application/octet-stream" };
+    const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
+    if (!range || (range[1] === "" && range[2] === "")) return new Response(file, { headers });
+
+    const size = file.size;
+    const start = range[1] === "" ? Math.max(size - Number(range[2]), 0) : Number(range[1]);
+    const end = range[1] === "" || range[2] === "" ? size - 1 : Math.min(Number(range[2]), size - 1);
+    if (start > end || start >= size) {
+      return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
+    }
+    return new Response(file.slice(start, end + 1), {
+      status: 206,
+      headers: { ...headers, "content-range": `bytes ${start}-${end}/${size}`, "content-length": String(end - start + 1) },
+    });
+  }
+
+  /** Word timings live in the stored provider response; without them cue times are estimated from the text. */
+  async function withWordTimings(recording: Recording, utterances: readonly EngineUtterance[]): Promise<EngineUtterance[]> {
+    try {
+      const raw = await store.getRawResponse(recording.id);
+      const parsed = raw == null ? undefined : dependencies.engines.parser?.(recording.engine)?.parse(raw);
+      if (parsed && parsed.utterances.length === utterances.length) {
+        return utterances.map((utterance, index) => ({ ...utterance, words: parsed.utterances[index]?.words }));
+      }
+    } catch {
+      // A response that can no longer be interpreted only costs precision, never the subtitles.
+    }
+    return [...utterances];
+  }
+
+  async function subtitles(request: Bun.BunRequest<"/api/recordings/:id/subtitles.vtt">): Promise<Response> {
+    const recording = await find(request.params.id);
+    if (recording.status !== "completed") throw new HttpError(409, "The transcript is not ready yet.");
+    const transcript = await store.getTranscript(recording.id);
+    const cues = buildCues(await withWordTimings(recording, transcript.utterances), transcript.speakerNames);
+    return new Response(renderWebVtt(cues), {
+      headers: { "content-type": "text/vtt; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+
   return {
     "/api/engines": { GET: handle(async () => Response.json(dependencies.engines.options())) },
     "/api/recordings": {
@@ -192,5 +243,7 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     "/api/recordings/:id/speakers": { PUT: handle(renameSpeakers as Handler) },
     "/api/recordings/:id/resume": { POST: handle(resume as Handler) },
     "/api/recordings/:id/markdown": { GET: handle(markdown as Handler) },
+    "/api/recordings/:id/media": { GET: handle(media as Handler) },
+    "/api/recordings/:id/subtitles.vtt": { GET: handle(subtitles as Handler) },
   };
 }

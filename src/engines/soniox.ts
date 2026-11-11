@@ -28,6 +28,8 @@ import {
   type EngineDescription,
   type EngineResult,
   type TranscriptionEngine,
+  type EngineUtterance,
+  type Word,
 } from "../transcription/engine.ts";
 import type { Utterance } from "../transcription/transcript.ts";
 import { providerJson, waitForJob, type PollingOptions } from "./support.ts";
@@ -124,8 +126,8 @@ export class SonioxEngine implements TranscriptionEngine {
       throw unexpected("transcript");
     }
 
-    const utterances: Utterance[] = [];
-    let current: Utterance | undefined;
+    const utterances: Array<EngineUtterance & { words: Word[] }> = [];
+    let current: (EngineUtterance & { words: Word[] }) | undefined;
     for (const token of raw.transcript.tokens as unknown[]) {
       if (
         !isObject(token) ||
@@ -136,12 +138,21 @@ export class SonioxEngine implements TranscriptionEngine {
       ) {
         throw unexpected("transcript token");
       }
-      if (current?.speaker === token.speaker) {
+      const sameTurn = current?.speaker === token.speaker;
+      if (current && sameTurn) {
         current.text += token.text;
         current.endMs = token.end_ms;
       } else {
-        current = { speaker: token.speaker, startMs: token.start_ms, endMs: token.end_ms, text: token.text };
+        current = { speaker: token.speaker, startMs: token.start_ms, endMs: token.end_ms, text: token.text, words: [] };
         utterances.push(current);
+      }
+      // Tokens are word pieces: one that starts with a space, or opens a turn, begins a new word.
+      const lastWord = current.words.at(-1);
+      if (lastWord && sameTurn && !/^\s/.test(token.text)) {
+        lastWord.text += token.text;
+        lastWord.endMs = token.end_ms;
+      } else if (token.text.trim()) {
+        current.words.push({ text: token.text.trim(), startMs: token.start_ms, endMs: token.end_ms });
       }
     }
     if (utterances.length === 0) throw new TranscriptionError(`${PROVIDER} found no speech in the audio`);

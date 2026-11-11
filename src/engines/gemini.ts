@@ -34,6 +34,7 @@ import {
   type EngineDescription,
   type EngineResult,
   type TranscriptionEngine,
+  type EngineUtterance,
 } from "../transcription/engine.ts";
 import type { Utterance } from "../transcription/transcript.ts";
 import { providerJson, waitForJob, type PollingOptions } from "./support.ts";
@@ -258,15 +259,17 @@ function offsetToMs(offset: unknown, word: string): number {
   return Math.round(Number(seconds) * 1000);
 }
 
-function groupBySpeakerTurn(words: readonly Word[]): Utterance[] {
-  const utterances: Utterance[] = [];
+function groupBySpeakerTurn(words: readonly Word[]): EngineUtterance[] {
+  const utterances: Array<EngineUtterance & { words: NonNullable<EngineUtterance["words"]> }> = [];
   for (const word of words) {
+    const timing = { text: word.text.trim(), startMs: word.startMs, endMs: word.endMs };
     const current = utterances.at(-1);
     if (current && current.speaker === word.speaker) {
       current.endMs = word.endMs;
-      current.text = `${current.text} ${word.text.trim()}`.trim();
+      current.text = `${current.text} ${timing.text}`.trim();
+      current.words.push(timing);
     } else {
-      utterances.push({ speaker: word.speaker, startMs: word.startMs, endMs: word.endMs, text: word.text.trim() });
+      utterances.push({ speaker: word.speaker, startMs: word.startMs, endMs: word.endMs, text: timing.text, words: [timing] });
     }
   }
   return utterances;

@@ -38,8 +38,20 @@ export interface EngineDescription {
   supportsNameMatching: boolean;
 }
 
+/** One spoken word with its own timing, used to time subtitles precisely. */
+export interface Word {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+/** An utterance as an engine returns it. Word timings are optional and are not stored with the transcript. */
+export interface EngineUtterance extends Utterance {
+  words?: Word[];
+}
+
 export interface EngineResult {
-  utterances: Utterance[];
+  utterances: EngineUtterance[];
   durationMs: number | null;
 }
 

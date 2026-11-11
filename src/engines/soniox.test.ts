@@ -192,9 +192,25 @@ describe("SonioxEngine", () => {
 
     expect(result).toEqual({
       utterances: [
-        { speaker: "1", startMs: 120, endMs: 1_150, text: "Buenos días a todos." },
-        { speaker: "2", startMs: 1_600, endMs: 2_400, text: "Hola, ¿qué tal?" },
-        { speaker: "1", startMs: 3_000, endMs: 4_000, text: "Empecemos." },
+        {
+          speaker: "1", startMs: 120, endMs: 1_150, text: "Buenos días a todos.",
+          // Word pieces are merged into whole words with their own timings, for subtitles.
+          words: [
+            { text: "Buenos", startMs: 120, endMs: 400 },
+            { text: "días", startMs: 400, endMs: 700 },
+            { text: "a", startMs: 700, endMs: 760 },
+            { text: "todos.", startMs: 760, endMs: 1_150 },
+          ],
+        },
+        {
+          speaker: "2", startMs: 1_600, endMs: 2_400, text: "Hola, ¿qué tal?",
+          words: [
+            { text: "Hola,", startMs: 1_600, endMs: 1_850 },
+            { text: "¿qué", startMs: 1_900, endMs: 2_100 },
+            { text: "tal?", startMs: 2_100, endMs: 2_400 },
+          ],
+        },
+        { speaker: "1", startMs: 3_000, endMs: 4_000, text: "Empecemos.", words: [{ text: "Empecemos.", startMs: 3_000, endMs: 4_000 }] },
       ],
       durationMs: 4_200,
     });

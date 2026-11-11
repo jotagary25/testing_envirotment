@@ -135,6 +135,25 @@ describe("AssemblyAIEngine", () => {
     });
   });
 
+  test("word timings are kept for subtitles when the provider sends them", () => {
+    const withWords = {
+      utterances: [
+        {
+          speaker: "A", text: "Buenos días.", start: 240, end: 1500,
+          words: [
+            { text: "Buenos", start: 240, end: 700, confidence: 0.9, speaker: "A" },
+            { text: "días.", start: 760, end: 1500, confidence: 0.9, speaker: "A" },
+          ],
+        },
+      ],
+    };
+
+    expect(engineFor(fakeApi()).parse(withWords).utterances[0]!.words).toEqual([
+      { text: "Buenos", startMs: 240, endMs: 700 },
+      { text: "días.", startMs: 760, endMs: 1500 },
+    ]);
+  });
+
   test("a recording without detected speech is reported", () => {
     expect(() => engineFor(fakeApi()).parse({ status: "completed", utterances: null })).toThrow(/no speech/i);
   });

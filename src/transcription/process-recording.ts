@@ -40,7 +40,9 @@ export async function processRecording(id: string, dependencies: PipelineDepende
 
     const result = engine.parse(raw);
     const speakerNames = await matchParticipants(engine, jobId, recording.participants, result.utterances);
-    await store.saveTranscript(id, { utterances: result.utterances, speakerNames, durationMs: result.durationMs });
+    // Word timings stay in the raw response; the stored transcript holds only the turns.
+    const utterances = result.utterances.map(({ speaker, startMs, endMs, text }) => ({ speaker, startMs, endMs, text }));
+    await store.saveTranscript(id, { utterances, speakerNames, durationMs: result.durationMs });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     await store.setStatus(id, "failed", reason).catch(() => {});

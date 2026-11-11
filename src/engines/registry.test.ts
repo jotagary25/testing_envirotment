@@ -21,6 +21,14 @@ describe("engine registry", () => {
     expect(registry.get("demo")).toBeUndefined();
   });
 
+  test("a stored response can be interpreted even when the engine has no key any more", () => {
+    const registry = createEngineRegistry({});
+
+    expect(registry.get("assemblyai")).toBeUndefined();
+    expect(registry.parser("assemblyai")?.parse({ utterances: [{ speaker: "A", text: "Hola.", start: 0, end: 500 }] }).utterances).toHaveLength(1);
+    expect(registry.parser("demo")).toBeUndefined();
+  });
+
   test("the demo engine exists only when it is switched on", () => {
     const registry = createEngineRegistry({ ENABLE_DEMO_ENGINE: "1" });
 

@@ -35,7 +35,7 @@ function setup(script: Script = {}) {
     parse(raw) {
       events.push(`parse:${JSON.stringify(raw) === JSON.stringify(RAW)}`);
       if (script.parse) throw script.parse;
-      return { utterances, durationMs: 9_000 };
+      return { utterances: utterances.map(item => ({ ...item, words: [{ text: item.text, startMs: item.startMs, endMs: item.endMs }] })), durationMs: 9_000 };
     },
   };
   if (script.identify !== null) {

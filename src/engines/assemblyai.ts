@@ -10,6 +10,7 @@ import {
   type EngineDescription,
   type EngineResult,
   type TranscriptionEngine,
+  type Word,
 } from "../transcription/engine.ts";
 import { providerJson, waitForJob, type PollingOptions } from "./support.ts";
 
@@ -28,6 +29,18 @@ type Json = Record<string, unknown>;
 
 function asRecord(value: unknown): Json {
   return typeof value === "object" && value !== null ? (value as Json) : {};
+}
+
+/** Word timings of an utterance, or undefined when the response has none or they are malformed. */
+function wordTimings(value: unknown): Word[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const words: Word[] = [];
+  for (const item of value) {
+    const { text, start, end } = asRecord(item);
+    if (typeof text !== "string" || typeof start !== "number" || typeof end !== "number") return undefined;
+    words.push({ text, startMs: start, endMs: end });
+  }
+  return words;
 }
 
 export class AssemblyAIEngine implements TranscriptionEngine {
@@ -95,7 +108,8 @@ export class AssemblyAIEngine implements TranscriptionEngine {
       if (typeof speaker !== "string" || typeof start !== "number" || typeof end !== "number" || typeof text !== "string") {
         throw new TranscriptionError(`${PROVIDER} returned an utterance in an unexpected shape`);
       }
-      return { speaker, startMs: start, endMs: end, text };
+      const words = wordTimings(asRecord(item).words);
+      return words ? { speaker, startMs: start, endMs: end, text, words } : { speaker, startMs: start, endMs: end, text };
     });
     if (utterances.length === 0) throw new TranscriptionError(`${PROVIDER} found no speech in the recording`);
     const duration = response.audio_duration;
