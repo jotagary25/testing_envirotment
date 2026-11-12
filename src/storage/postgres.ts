@@ -101,6 +101,21 @@ function fromJson(value: unknown): unknown {
   return typeof value === "string" ? JSON.parse(value) : value;
 }
 
+/** True for SQLSTATE class 22: Postgres refused the value itself, not the statement or the connection. */
+function isDataException(error: unknown): boolean {
+  const state = (error as { errno?: unknown } | null)?.errno;
+  return typeof state === "string" && state.startsWith("22");
+}
+
+/** Postgres text cannot hold a NUL character; it carries no speech, so it is dropped. */
+function withoutNul(text: string): string {
+  return text.replaceAll("\u0000", "");
+}
+
+function speakerNameRows(id: string, names: SpeakerNames) {
+  return Object.entries(names).map(([label, name]) => ({ recording_id: id, label: withoutNul(label), name: withoutNul(name) }));
+}
+
 function toRecording(row: RecordingRow): Recording {
   return {
     id: row.id,
@@ -156,8 +171,18 @@ export class PostgresRecordingStore implements RecordingStore {
     await this.#sql`UPDATE recordings SET provider_job_id = ${providerJobId}, updated_at = now() WHERE id = ${id}`;
   }
 
+  /**
+   * A paid response must never be lost to a storage rule. JSON that jsonb rejects (a NUL
+   * or lone-surrogate escape) is kept as its text instead, which `getRawResponse` reads back.
+   */
   async saveRawResponse(id: string, raw: unknown): Promise<void> {
-    await this.#sql`UPDATE recordings SET raw_response = ${JSON.stringify(raw)}::text::jsonb, updated_at = now() WHERE id = ${id}`;
+    const document = JSON.stringify(raw);
+    try {
+      await this.#sql`UPDATE recordings SET raw_response = ${document}::text::jsonb, updated_at = now() WHERE id = ${id}`;
+    } catch (error) {
+      if (!isDataException(error)) throw error;
+      await this.#sql`UPDATE recordings SET raw_response = to_jsonb(${document}::text), updated_at = now() WHERE id = ${id}`;
+    }
   }
 
   async getRawResponse(id: string): Promise<unknown> {
@@ -169,12 +194,12 @@ export class PostgresRecordingStore implements RecordingStore {
     const utterances = transcript.utterances.map((utterance, position) => ({
       recording_id: id,
       position,
-      speaker_label: utterance.speaker,
+      speaker_label: withoutNul(utterance.speaker),
       start_ms: utterance.startMs,
       end_ms: utterance.endMs,
-      text: utterance.text,
+      text: withoutNul(utterance.text),
     }));
-    const names = Object.entries(transcript.speakerNames).map(([label, name]) => ({ recording_id: id, label, name }));
+    const names = speakerNameRows(id, transcript.speakerNames);
     await this.#sql.begin(async tx => {
       await tx`DELETE FROM utterances WHERE recording_id = ${id}`;
       await tx`DELETE FROM speaker_names WHERE recording_id = ${id}`;
@@ -202,7 +227,7 @@ export class PostgresRecordingStore implements RecordingStore {
   }
 
   async saveSpeakerNames(id: string, names: SpeakerNames): Promise<void> {
-    const rows = Object.entries(names).map(([label, name]) => ({ recording_id: id, label, name }));
+    const rows = speakerNameRows(id, names);
     await this.#sql.begin(async tx => {
       await tx`DELETE FROM speaker_names WHERE recording_id = ${id}`;
       if (rows.length > 0) await tx`INSERT INTO speaker_names ${tx(rows)}`;

@@ -74,6 +74,16 @@ export function describeRecordingStore(name: string, makeStore: () => Promise<Re
       expect(await store.getRawResponse(id)).toEqual(raw);
     });
 
+    test("a raw response with characters a database may refuse is still stored", async () => {
+      const { id } = await store.create(recording);
+      // A NUL and a lone surrogate are valid in JSON; Postgres jsonb rejects both.
+      const raw = { id: "job-1", utterances: [{ text: "a\u0000b" }, { text: "c\ud83dd" }] };
+
+      await store.saveRawResponse(id, raw);
+
+      expect(await store.getRawResponse(id)).toEqual(raw);
+    });
+
     test("saving a transcript completes the recording and replaces any previous transcript", async () => {
       const { id } = await store.create(recording);
       await store.setStatus(id, "failed", "old error");

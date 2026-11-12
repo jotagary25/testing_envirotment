@@ -38,6 +38,24 @@ if (!url) {
       expect(row).toEqual({ participants: "array", raw: "object", first_text: "hola" });
     });
 
+    test("a transcript with a NUL character, which Postgres text cannot hold, is saved without it", async () => {
+      await sql`TRUNCATE recordings CASCADE`;
+      const store = new PostgresRecordingStore(sql);
+      const { id } = await store.create(sample);
+
+      await store.saveTranscript(id, {
+        utterances: [{ speaker: "A\u0000", startMs: 0, endMs: 1_000, text: "Buenos\u0000 días." }],
+        speakerNames: { "A\u0000": "Ga\u0000ry" },
+        durationMs: 1_000,
+      });
+
+      expect(await store.getTranscript(id)).toEqual({
+        utterances: [{ speaker: "A", startMs: 0, endMs: 1_000, text: "Buenos días." }],
+        speakerNames: { A: "Gary" },
+      });
+      expect((await store.get(id))!.status).toBe("completed");
+    });
+
     test("rows written as JSON text by the first version are decoded without losing anything", async () => {
       await sql`TRUNCATE recordings CASCADE`;
       const raw = { id: "job-1", utterances: [{ text: "¿qué tal?", words: [{ text: "¿qué", start: 1 }] }] };
