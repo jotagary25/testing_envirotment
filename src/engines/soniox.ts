@@ -128,6 +128,7 @@ export class SonioxEngine implements TranscriptionEngine {
 
     const utterances: Array<EngineUtterance & { words: Word[] }> = [];
     let current: (EngineUtterance & { words: Word[] }) | undefined;
+    let afterSpace = false;
     for (const token of raw.transcript.tokens as unknown[]) {
       if (
         !isObject(token) ||
@@ -146,14 +147,18 @@ export class SonioxEngine implements TranscriptionEngine {
         current = { speaker: token.speaker, startMs: token.start_ms, endMs: token.end_ms, text: token.text, words: [] };
         utterances.push(current);
       }
-      // Tokens are word pieces: one that starts with a space, or opens a turn, begins a new word.
+      // Tokens are word pieces: one begins a new word when it opens a turn or a space separates
+      // it from the previous piece, whichever token carries that space (even a token of its own).
+      const piece = token.text.trim();
       const lastWord = current.words.at(-1);
-      if (lastWord && sameTurn && !/^\s/.test(token.text)) {
-        lastWord.text += token.text;
+      const continuesWord = lastWord && sameTurn && !afterSpace && !/^\s/.test(token.text);
+      if (piece && continuesWord) {
+        lastWord.text += piece;
         lastWord.endMs = token.end_ms;
-      } else if (token.text.trim()) {
-        current.words.push({ text: token.text.trim(), startMs: token.start_ms, endMs: token.end_ms });
+      } else if (piece) {
+        current.words.push({ text: piece, startMs: token.start_ms, endMs: token.end_ms });
       }
+      afterSpace = /\s$/.test(token.text);
     }
     if (utterances.length === 0) throw new TranscriptionError(`${PROVIDER} found no speech in the audio`);
     for (const utterance of utterances) utterance.text = utterance.text.trim();

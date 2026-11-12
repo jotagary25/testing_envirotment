@@ -216,6 +216,34 @@ describe("SonioxEngine", () => {
     });
   });
 
+  test("parse keeps words apart when the space between them is its own token or ends the previous one", () => {
+    const raw = {
+      transcription: transcription("completed"),
+      transcript: {
+        id: "tr-1",
+        text: "Buenos días a todos.",
+        tokens: [
+          token("Buenos", 120, 400, "1"),
+          token(" ", 400, 410, "1"),
+          token("días ", 410, 700, "1"),
+          token("a", 700, 760, "1"),
+          token(" todos", 760, 1_100, "1"),
+          token(". ", 1_100, 1_150, "1"),
+        ],
+      },
+    };
+
+    const [utterance] = engineWithoutNetwork().parse(raw).utterances;
+
+    expect(utterance!.text).toBe("Buenos días a todos.");
+    expect(utterance!.words).toEqual([
+      { text: "Buenos", startMs: 120, endMs: 400 },
+      { text: "días", startMs: 410, endMs: 700 },
+      { text: "a", startMs: 700, endMs: 760 },
+      { text: "todos.", startMs: 760, endMs: 1_150 },
+    ]);
+  });
+
   test("parse reports a transcript without tokens as no speech found", () => {
     const raw = { transcription: transcription("completed"), transcript: { id: "tr-1", text: "", tokens: [] } };
 
