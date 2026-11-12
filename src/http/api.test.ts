@@ -47,7 +47,8 @@ beforeEach(async () => {
         parser: () => ({
           parse: raw => {
             if (!wordTimings || !raw) throw new Error("no stored response");
-            return { utterances: utterances.map((item, index) => ({ ...item, words: wordTimings![index] })), durationMs: null };
+            // One parsed turn per entry of `wordTimings`, as a provider response would have.
+            return { utterances: wordTimings.map((words, index) => ({ ...utterances[index]!, words })), durationMs: null };
           },
         }),
       },
@@ -210,6 +211,50 @@ describe("playing a recording", () => {
     expect(await part.text()).toBe("bytes");
   });
 
+  // The file holds the 11 bytes "media-bytes".
+  test.each([
+    ["the last bytes", "bytes=-5", "bytes", "bytes 6-10/11"],
+    ["from a position to the end", "bytes=6-", "bytes", "bytes 6-10/11"],
+    ["an end beyond the file", "bytes=6-999", "bytes", "bytes 6-10/11"],
+    ["more last bytes than the file has", "bytes=-100", "media-bytes", "bytes 0-10/11"],
+    ["a single byte", "bytes=0-0", "m", "bytes 0-0/11"],
+  ])("a partial request for %s is answered with that part", async (_case, range, body, contentRange) => {
+    const id = await recordingWithMedia();
+
+    const part = await api(`/api/recordings/${id}/media`, { headers: { range } });
+
+    expect(part.status).toBe(206);
+    expect(part.headers.get("content-range")).toBe(contentRange);
+    expect(part.headers.get("accept-ranges")).toBe("bytes");
+    expect(await part.text()).toBe(body);
+  });
+
+  test.each([
+    ["starts after the end of the file", "bytes=11-"],
+    ["ends before it starts", "bytes=8-2"],
+    ["asks for the last zero bytes", "bytes=-0"],
+  ])("a partial request that %s cannot be satisfied", async (_case, range) => {
+    const id = await recordingWithMedia();
+
+    const refused = await api(`/api/recordings/${id}/media`, { headers: { range } });
+
+    expect(refused.status).toBe(416);
+    expect(refused.headers.get("content-range")).toBe("bytes */11");
+    expect(await refused.text()).toBe("");
+  });
+
+  test.each([["bytes=-"], ["bytes=0-1,4-5"], ["items=0-1"], ["bytes=a-b"]])(
+    "a range the server does not understand (%s) gets the whole recording",
+    async range => {
+      const id = await recordingWithMedia();
+
+      const whole = await api(`/api/recordings/${id}/media`, { headers: { range } });
+
+      expect(whole.status).toBe(200);
+      expect(await whole.text()).toBe("media-bytes");
+    },
+  );
+
   test("a recording whose file is gone is not found", async () => {
     const id = await completedRecording();
 
@@ -240,6 +285,32 @@ describe("playing a recording", () => {
 
     expect(vtt).toContain("00:00:00.100 --> 00:00:03.500\nGary: Buenos días.");
     expect(vtt).toContain("00:00:04.200 --> 00:00:08.700\nSpeaker B: Hola, empecemos.");
+  });
+
+  test("subtitles are estimated from the text when the stored response can no longer be interpreted", async () => {
+    const id = await completedRecording();
+    await store.saveRawResponse(id, { stored: true });
+    // `wordTimings` stays null, so the parser throws.
+
+    const response = await api(`/api/recordings/${id}/subtitles.vtt`);
+    const vtt = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(vtt).toContain("00:00:00.000 --> 00:00:04.000\nGary: Buenos días.");
+    expect(vtt).toContain("00:00:04.000 --> 00:00:09.000\nSpeaker B: Hola, empecemos.");
+  });
+
+  test("subtitles are estimated from the text when the stored response has other turns than the transcript", async () => {
+    const id = await completedRecording();
+    await store.saveRawResponse(id, { stored: true });
+    // One turn of word timings for a transcript of two: they cannot be matched turn by turn.
+    wordTimings = [[{ text: "Buenos", startMs: 100, endMs: 900 }, { text: "días.", startMs: 1_000, endMs: 3_500 }]];
+
+    const vtt = await (await api(`/api/recordings/${id}/subtitles.vtt`)).text();
+
+    expect(vtt).toContain("00:00:00.000 --> 00:00:04.000\nGary: Buenos días.");
+    expect(vtt).toContain("00:00:04.000 --> 00:00:09.000\nSpeaker B: Hola, empecemos.");
+    expect(vtt).not.toContain("00:00:00.100");
   });
 
   test("subtitles are refused until the transcript is ready", async () => {
