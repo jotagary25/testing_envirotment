@@ -4,6 +4,7 @@ import type { EngineOption } from "../http/contract.ts";
 import type { EngineId, TranscriptionEngine } from "../transcription/engine.ts";
 import { AssemblyAIEngine } from "./assemblyai.ts";
 import { DemoEngine } from "./demo.ts";
+import { ElevenLabsEngine } from "./elevenlabs.ts";
 import { GeminiEngine } from "./gemini.ts";
 import { SonioxEngine } from "./soniox.ts";
 
@@ -23,6 +24,7 @@ export function createEngineRegistry(environment: Environment): EngineRegistry {
   const entries: Array<{ engine: TranscriptionEngine; configured: boolean }> = [
     { engine: new AssemblyAIEngine({ apiKey: key("ASSEMBLYAI_API_KEY") }), configured: key("ASSEMBLYAI_API_KEY") !== "" },
     { engine: new SonioxEngine({ apiKey: key("SONIOX_API_KEY") }), configured: key("SONIOX_API_KEY") !== "" },
+    { engine: new ElevenLabsEngine({ apiKey: key("ELEVENLABS_API_KEY") }), configured: key("ELEVENLABS_API_KEY") !== "" },
     {
       // Gemini has no job to collect: every retry re-runs and re-bills the transcription, so retry very little.
       engine: new GeminiEngine({ apiKey: key("GEMINI_API_KEY"), polling: { maxConsecutiveFailures: 2 } }),

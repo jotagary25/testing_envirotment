@@ -34,6 +34,7 @@ it adds an engine that returns a canned transcript and contacts no provider.
 | --- | --- | --- | --- |
 | AssemblyAI (Universal-3.5 Pro) | $0.23 | 10 h | Yes |
 | Soniox (stt-async-v6) | $0.10 | 5 h | No |
+| ElevenLabs (Scribe v3) | $0.20 | 15 h | No |
 | Gemini Transcribe (gemini-3.5-transcribe) | $0.30 | 30 min | No |
 
 Prices and limits were read from each provider's documentation on 2026-11-11. An engine
@@ -76,8 +77,14 @@ raw response is stored before it is interpreted.
   which fetches the finished job without uploading or paying again.
 - If the app restarts, unfinished recordings continue on start.
 
-Gemini is the exception: it has no job to collect, so collecting again re-runs and re-bills
-that transcription (at most 30 minutes of audio).
+Two engines differ, because they answer in the same request instead of running a job:
+
+- Gemini has no job to collect, so collecting again re-runs and re-bills that transcription
+  (at most 30 minutes of audio).
+- ElevenLabs returns the transcript when the request ends. Once it has arrived, collecting
+  again reads the stored transcript and costs nothing. If the connection drops while
+  ElevenLabs is still transcribing, that transcription is billed and cannot be collected:
+  the recording has to be uploaded again.
 
 ## Where your recording goes
 
@@ -88,6 +95,8 @@ does not delete it there.
 - AssemblyAI deletes uploaded audio within 24 to 48 hours and transcripts after 30 days
   ([retention policy](https://www.assemblyai.com/docs/data-retention-and-model-training)).
 - Soniox keeps uploaded files until you delete them, or for 30 days.
+- ElevenLabs stores the transcript under your account; its zero-retention mode is only
+  available on enterprise plans.
 - Use Gemini's paid tier for work meetings: on the free tier Google may use the content to
   improve its products.
 

@@ -9,7 +9,7 @@
 
 import type { Utterance } from "./transcript.ts";
 
-export type EngineId = "assemblyai" | "soniox" | "gemini" | "demo";
+export type EngineId = "assemblyai" | "soniox" | "elevenlabs" | "gemini" | "demo";
 
 /** Raised when a provider cannot produce a transcript. */
 export class TranscriptionError extends Error {
