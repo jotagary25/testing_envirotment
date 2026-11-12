@@ -217,16 +217,63 @@ describe("a completed recording", () => {
     expect(subtitlesButton().getAttribute("aria-pressed")).toBe("false");
   });
 
+  const MEDIA = "GET /api/recordings/rec-1/media";
+
   test("says so when the browser cannot play the file and hides the Subtitles button", async () => {
-    renderDetail(detail());
+    renderDetail(detail(), { [MEDIA]: { status: 206, body: "" } });
     const { video } = await findPlayer();
 
     fireEvent.error(video);
 
     expect(
-      screen.getByText("This browser cannot play this file format. The transcript is still available below."),
+      await screen.findByText("This browser cannot play this file format. The transcript is still available below."),
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Subtitles" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  test("says the file is gone, not that the format is wrong, when the server no longer has it", async () => {
+    renderDetail(detail(), { [MEDIA]: { status: 404, body: { error: "The recording file is no longer available." } } });
+    const { video } = await findPlayer();
+
+    fireEvent.error(video);
+
+    expect(
+      await screen.findByText("The recording file is no longer available. The transcript is still available below."),
+    ).toBeDefined();
+    expect(screen.queryByText(/cannot play this file format/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  test("offers to try again when the connection dropped during playback, and brings the player back", async () => {
+    const { server, subtitles } = renderDetail(detail());
+    const { video } = await findPlayer();
+    fireEvent.click(subtitlesButton());
+    Object.defineProperty(video, "error", { value: { code: 2 }, configurable: true });
+
+    fireEvent.error(video);
+
+    expect(await screen.findByText("Playback was interrupted. The transcript is still available below.")).toBeDefined();
+    expect(screen.queryByText(/cannot play this file format/)).toBeNull();
+    expect(server.sent(MEDIA)).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    const player = await findPlayer();
+    expect(player.video.getAttribute("src")).toBe("/api/recordings/rec-1/media");
+    // The subtitles were off before the interruption and stay off.
+    expect(subtitlesButton().getAttribute("aria-pressed")).toBe("false");
+    expect(subtitles.modeOf(player.track)).toBe("hidden");
+  });
+
+  test("offers to try again when the server cannot be asked why playback failed", async () => {
+    renderDetail(detail(), { [MEDIA]: { status: 500, body: { error: "Unexpected server error." } } });
+    const { video } = await findPlayer();
+
+    fireEvent.error(video);
+
+    expect(await screen.findByText("Playback was interrupted. The transcript is still available below.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
   });
 
   test("opens the speakers section while a speaker has no name, and says what the quotes are", async () => {

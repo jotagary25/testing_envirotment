@@ -34,6 +34,11 @@ export interface ApiClient {
   /** The uploaded recording, for playback. */
   mediaUrl(id: string): string;
   /**
+   * Whether the server still has the uploaded recording: false when it is gone.
+   * Rejects when the server cannot be reached or fails, which says nothing about the file.
+   */
+  mediaAvailable(id: string): Promise<boolean>;
+  /**
    * The subtitles, which carry the speaker names. The address changes whenever
    * a name changes, so the browser loads them again instead of reusing the old ones.
    */
@@ -83,6 +88,15 @@ export function createApiClient(fetchFrom: Fetch = (url, init) => fetch(url, ini
     markdownUrl: id => `${recordingUrl(id)}/markdown`,
 
     mediaUrl: id => `${recordingUrl(id)}/media`,
+
+    async mediaAvailable(id) {
+      // One byte is enough to learn whether the file is there.
+      const response = await fetchFrom(`${recordingUrl(id)}/media`, { headers: { Range: "bytes=0-0" } });
+      void response.body?.cancel().catch(() => undefined);
+      if (response.status === 404) return false;
+      if (!response.ok) throw new Error(`The server answered ${response.status}.`);
+      return true;
+    },
 
     subtitlesUrl: (id, speakers) => `${recordingUrl(id)}/subtitles.vtt?v=${namesVersion(speakers)}`,
   };

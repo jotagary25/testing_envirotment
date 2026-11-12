@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import type { RecordingDetail, SpeakerView } from "../../http/contract.ts";
 import { errorMessage, type ApiClient } from "../api/client.ts";
 import { ErrorMessage } from "../components/atoms/ErrorMessage.tsx";
-import { Player } from "../components/organisms/Player.tsx";
+import { Player, type PlaybackProblem } from "../components/organisms/Player.tsx";
 import { RecordingOverview } from "../components/organisms/RecordingOverview.tsx";
 import { SpeakersPanel } from "../components/organisms/SpeakersPanel.tsx";
 import { Transcript } from "../components/organisms/Transcript.tsx";
@@ -19,6 +19,9 @@ interface RecordingDetailContainerProps {
 }
 
 type DraftNames = Record<string, string>;
+
+/** `MediaError.MEDIA_ERR_NETWORK`: loading stopped because of the connection, not the file. */
+const MEDIA_ERR_NETWORK = 2;
 
 const stillTranscribing = (recording: RecordingDetail) => isInProgress(recording.status);
 
@@ -52,9 +55,22 @@ export function RecordingDetailContainer({
   const [resuming, setResuming] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [subtitlesOn, setSubtitlesOn] = useState(true);
-  const [playbackFailed, setPlaybackFailed] = useState(false);
+  const [playbackProblem, setPlaybackProblem] = useState<PlaybackProblem | null>(null);
 
   const detail = recording.value;
+
+  /**
+   * The browser reports a missing file and an undecodable one with the same
+   * error, so the server is asked which it is. A network error needs no asking.
+   */
+  async function explainPlaybackError(code: number | null) {
+    if (code === MEDIA_ERR_NETWORK) return setPlaybackProblem("interrupted");
+    try {
+      setPlaybackProblem((await api.mediaAvailable(recordingId)) ? "format" : "missing");
+    } catch {
+      setPlaybackProblem("interrupted");
+    }
+  }
   const edited = detail ? editedNames(detail.speakers, draftNames) : {};
 
   async function saveNames() {
@@ -103,9 +119,10 @@ export function RecordingDetailContainer({
                 subtitlesUrl={api.subtitlesUrl(recordingId, detail.speakers)}
                 language={detail.language}
                 subtitlesOn={subtitlesOn}
-                playbackFailed={playbackFailed}
+                problem={playbackProblem}
                 onSubtitlesToggle={() => setSubtitlesOn(on => !on)}
-                onPlaybackFailed={() => setPlaybackFailed(true)}
+                onPlaybackError={code => void explainPlaybackError(code)}
+                onRetry={() => setPlaybackProblem(null)}
                 textTrackOf={textTrackOf}
               />
               <SpeakersPanel

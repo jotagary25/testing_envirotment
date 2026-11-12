@@ -51,6 +51,8 @@ in a collapsible section, and **Download Markdown** saves it as a file.
 - Playback depends on what your browser can decode. MP4 (H.264/AAC), WebM and common
   audio formats play; a format the browser cannot play (often MKV) still gets its
   transcript, and the page says so.
+- If the uploaded file is no longer on disk, the page says that instead. If loading the
+  recording is cut short, it offers **Try again**.
 
 ## Naming speakers
 
