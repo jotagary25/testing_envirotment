@@ -99,14 +99,14 @@ export function createGuard(options: GuardOptions): Guard {
     return guarded;
   }
 
-  async function notFound(request: Request): Promise<Response> {
+  // Wrapped like every route, so a failure while checking the session is answered in the app's own shape.
+  const answerNotFound = answering(async request => {
     const path = addressOf(request)?.pathname ?? "";
     const underBackstage = path === "/backstage" || path.startsWith("/backstage/");
-    const hidden = underBackstage && !(await auth.authenticate(request));
-    return hidden
-      ? Response.json({ error: "Sign in to continue." }, { status: 401 })
-      : Response.json({ error: "Not found." }, { status: 404 });
-  }
+    if (underBackstage && !(await auth.authenticate(request))) throw new HttpError(401, "Sign in to continue.");
+    throw new HttpError(404, "Not found.");
+  });
+  const notFound = (request: Request) => answerNotFound(request as Bun.BunRequest<string>, undefined as never);
 
   return { protect, assertSameOrigin, notFound };
 }

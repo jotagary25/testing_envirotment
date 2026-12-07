@@ -44,6 +44,32 @@ describe("a request whose own address cannot be read", () => {
   });
 });
 
+describe("when the session cannot be checked", () => {
+  test("an unknown address answers the app's own error, not the server's default one", async () => {
+    const failing = createGuard({
+      auth: {
+        username: "gary",
+        signIn: async () => {
+          throw new Error("unused");
+        },
+        signOut: async () => {
+          throw new Error("unused");
+        },
+        authenticate: async () => {
+          throw new Error("the database is unavailable");
+        },
+      },
+      activity: new MemoryActivityLog(),
+      appUrl: null,
+    });
+
+    const response = await failing.notFound(new Request("http://lab.test/backstage/nothing", { headers: { cookie: "lab_session=x" } }));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Unexpected server error. Check the server log." });
+  });
+});
+
 describe("the root of the app's addresses", () => {
   test.each([["/backstage"], ["/backstage/"], ["/backstage/anything"]])("%s says nothing without a session", async path => {
     const response = await fetch(new URL(path, server.url));

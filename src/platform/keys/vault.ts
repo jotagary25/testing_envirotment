@@ -164,11 +164,12 @@ export async function createVault(options: VaultOptions): Promise<Vault> {
 
     async importFromEnvironment(environment) {
       const result: EnvironmentImport = { imported: [], skipped: [] };
-      const seen = new Set<string>();
+      // Only services never set or removed in the app are candidates; the rest are left out without a word.
+      const untouched = new Set((await storedKeys()).filter(row => row.updatedAt === null).map(row => row.service));
       for (const service of options.services) {
         const value = service.legacyVariable ? environment[service.legacyVariable]?.trim() : undefined;
-        if (!value || seen.has(service.id)) continue;
-        seen.add(service.id);
+        if (!value || !untouched.has(service.id)) continue;
+        untouched.delete(service.id);
         let key: string;
         try {
           key = checked(value);

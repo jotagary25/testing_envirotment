@@ -59,6 +59,7 @@ export const PLATFORM_MIGRATIONS: readonly Migration[] = [
       CREATE TABLE known_devices (
         token_hash text PRIMARY KEY,
         user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        credential text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
       );
     `,

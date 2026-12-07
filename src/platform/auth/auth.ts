@@ -17,6 +17,8 @@ export const SESSION_COOKIE = "lab_session";
 export const DEVICE_COOKIE = "lab_device";
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const DEVICE_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+/** What a device token looks like: 32 random bytes in base64url. */
+const DEVICE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** The only address the device cookie is sent to. */
 const SIGN_IN_PATH = "/backstage/session";
 
@@ -119,8 +121,9 @@ export async function createAuth(options: AuthOptions): Promise<Auth> {
 
     async signIn(credentials, address, deviceToken = null) {
       // A browser that signed in before answers to its own limit, so other people's failures cannot hold it back.
-      const deviceHash = deviceToken ? hashOf(deviceToken) : null;
-      const known = deviceHash !== null && (await accounts.isKnownDevice(deviceHash));
+      // Only a value shaped like a token this app issued is worth a lookup.
+      const deviceHash = deviceToken && DEVICE_TOKEN.test(deviceToken) ? hashOf(deviceToken) : null;
+      const known = deviceHash !== null && (await accounts.isKnownDevice(deviceHash, credential));
       const attempts = known ? knownDeviceLimiter : limiter;
       const client = known ? deviceHash : address;
 
@@ -149,11 +152,16 @@ export async function createAuth(options: AuthOptions): Promise<Auth> {
         .forgetDevicesRememberedBefore(new Date(now().getTime() - DEVICE_TTL_MS))
         .catch(error => console.error("Could not forget old devices:", error));
 
+      // Remembering the browser is a convenience for next time: failing at it must not fail this sign-in.
       let deviceCookie: string | null = null;
       if (!known) {
         const device = randomBytes(32).toString("base64url");
-        await accounts.rememberDevice(hashOf(device), admin.id, now());
-        deviceCookie = `${DEVICE_COOKIE}=${device}; ${deviceAttributes}; Max-Age=${DEVICE_TTL_MS / 1000}`;
+        try {
+          await accounts.rememberDevice(hashOf(device), admin.id, credential, now());
+          deviceCookie = `${DEVICE_COOKIE}=${device}; ${deviceAttributes}; Max-Age=${DEVICE_TTL_MS / 1000}`;
+        } catch (error) {
+          console.error("Could not remember this browser:", error);
+        }
       }
       return { user: admin, cookie: `${SESSION_COOKIE}=${token}; ${attributes}; Max-Age=${SESSION_TTL_MS / 1000}`, deviceCookie };
     },

@@ -262,6 +262,46 @@ describe("a browser that has signed in before", () => {
     expect((await auth.signIn(right, null)).user.username).toBe("gary");
   });
 
+  test("stops being known when the password changes, so an old mark is no way around the limit", async () => {
+    const old = tokenOf((await (await authWith()).signIn(right, "10.0.0.1")).deviceCookie!);
+    const changed = { username: "gary", password: "a brand new passphrase" };
+    const afterChange = await authWith({ password: changed.password });
+    for (let attempt = 0; attempt < 3; attempt += 1) await rejection(afterChange.signIn(wrong, "10.0.0.1"));
+
+    const held = await rejection(afterChange.signIn(changed, "10.0.0.1", old));
+
+    expect(held.status).toBe(429);
+  });
+
+  test("a failure to remember the browser does not stop a correct sign-in", async () => {
+    accounts.rememberDevice = async () => {
+      throw new Error("known_devices is unavailable");
+    };
+    const auth = await authWith();
+
+    const { user, cookie, deviceCookie } = await auth.signIn(right, null);
+
+    expect(user.username).toBe("gary");
+    expect(deviceCookie).toBeNull();
+    expect(await auth.authenticate(requestWith(cookie))).toEqual(user);
+  });
+
+  test("a device value that cannot be one of ours is not even looked up", async () => {
+    const lookups: string[] = [];
+    const isKnownDevice = accounts.isKnownDevice.bind(accounts);
+    accounts.isKnownDevice = async (tokenHash, credential) => {
+      lookups.push(tokenHash);
+      return isKnownDevice(tokenHash, credential);
+    };
+    const auth = await authWith();
+    const real = tokenOf((await auth.signIn(right, "10.0.0.1")).deviceCookie!);
+
+    for (const value of ["forged", "x".repeat(43) + "!", "x".repeat(500), ""]) await auth.signIn(right, "10.0.0.2", value);
+    await auth.signIn(right, "10.0.0.1", real);
+
+    expect(lookups).toHaveLength(1);
+  });
+
   test("the device cookie is no session: it opens nothing by itself", async () => {
     const auth = await authWith();
     const { deviceCookie } = await auth.signIn(right, "10.0.0.1");

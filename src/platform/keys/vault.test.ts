@@ -189,6 +189,16 @@ describe("keys that were configured in the environment before", () => {
     expect(await vault.read("assemblyai")).toBeNull();
   });
 
+  test("a leftover invalid value is not reported for a service whose key is already managed in the app", async () => {
+    await vault.save("assemblyai", KEY, "gary");
+    const sealedBefore = store.rows().find(row => row.service === "assemblyai")!.secret;
+
+    const { imported, skipped } = await vault.importFromEnvironment({ ASSEMBLYAI_API_KEY: "two words" });
+
+    expect({ imported, skipped }).toEqual({ imported: [], skipped: [] });
+    expect(store.rows().find(row => row.service === "assemblyai")!.secret).toBe(sealedBefore);
+  });
+
   test("two app instances starting together import each key once", async () => {
     const other = await vaultOver(store);
 

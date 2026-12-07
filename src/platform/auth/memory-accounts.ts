@@ -5,7 +5,7 @@ import type { AccountStore, NewSession, StoredSession, User } from "./accounts.t
 export class MemoryAccountStore implements AccountStore {
   readonly #users: User[] = [];
   readonly #sessions = new Map<string, NewSession>();
-  readonly #devices = new Map<string, Date>();
+  readonly #devices = new Map<string, { credential: string; at: Date }>();
 
   async ensureUser(username: string, role: User["role"]): Promise<User> {
     let user = this.#users.find(candidate => candidate.username === username);
@@ -42,14 +42,14 @@ export class MemoryAccountStore implements AccountStore {
     return removed;
   }
 
-  async rememberDevice(tokenHash: string, _userId: string, at: Date): Promise<void> {
-    if (!this.#devices.has(tokenHash)) this.#devices.set(tokenHash, new Date(at));
+  async rememberDevice(tokenHash: string, _userId: string, credential: string, at: Date): Promise<void> {
+    if (!this.#devices.has(tokenHash)) this.#devices.set(tokenHash, { credential, at: new Date(at) });
   }
 
   async forgetDevicesRememberedBefore(instant: Date): Promise<number> {
     let forgotten = 0;
-    for (const [tokenHash, at] of this.#devices) {
-      if (at < instant) {
+    for (const [tokenHash, device] of this.#devices) {
+      if (device.at < instant) {
         this.#devices.delete(tokenHash);
         forgotten += 1;
       }
@@ -57,8 +57,8 @@ export class MemoryAccountStore implements AccountStore {
     return forgotten;
   }
 
-  async isKnownDevice(tokenHash: string): Promise<boolean> {
-    return this.#devices.has(tokenHash);
+  async isKnownDevice(tokenHash: string, credential: string): Promise<boolean> {
+    return this.#devices.get(tokenHash)?.credential === credential;
   }
 
   /** Every stored device hash, for tests that check what is kept. */

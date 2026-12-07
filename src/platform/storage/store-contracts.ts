@@ -44,23 +44,25 @@ export function describeAccountStore(name: string, makeStore: () => Promise<Acco
       const user = await store.ensureUser("gary", "admin");
 
       const at = new Date("2026-12-07T12:00:00.000Z");
-      await store.rememberDevice("device-hash-1", user.id, at);
-      await store.rememberDevice("device-hash-1", user.id, at);
+      await store.rememberDevice("device-hash-1", user.id, "fingerprint-1", at);
+      await store.rememberDevice("device-hash-1", user.id, "fingerprint-1", at);
 
-      expect(await store.isKnownDevice("device-hash-1")).toBe(true);
-      expect(await store.isKnownDevice("device-hash-2")).toBe(false);
+      expect(await store.isKnownDevice("device-hash-1", "fingerprint-1")).toBe(true);
+      expect(await store.isKnownDevice("device-hash-2", "fingerprint-1")).toBe(false);
+      // Remembered under another password: not known any more.
+      expect(await store.isKnownDevice("device-hash-1", "fingerprint-2")).toBe(false);
     });
 
     test("only the devices remembered before the instant are forgotten", async () => {
       const user = await store.ensureUser("gary", "admin");
       const instant = new Date("2026-12-07T12:00:00.000Z");
-      await store.rememberDevice("old", user.id, new Date(instant.getTime() - HOUR));
-      await store.rememberDevice("recent", user.id, new Date(instant.getTime() + HOUR));
+      await store.rememberDevice("old", user.id, "c", new Date(instant.getTime() - HOUR));
+      await store.rememberDevice("recent", user.id, "c", new Date(instant.getTime() + HOUR));
 
       expect(await store.forgetDevicesRememberedBefore(instant)).toBe(1);
 
-      expect(await store.isKnownDevice("old")).toBe(false);
-      expect(await store.isKnownDevice("recent")).toBe(true);
+      expect(await store.isKnownDevice("old", "c")).toBe(false);
+      expect(await store.isKnownDevice("recent", "c")).toBe(true);
     });
 
     test("only the sessions that expired before the instant are removed", async () => {

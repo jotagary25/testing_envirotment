@@ -57,9 +57,10 @@ export class PostgresAccountStore implements AccountStore {
     return removed.length;
   }
 
-  async rememberDevice(tokenHash: string, userId: string, at: Date): Promise<void> {
+  async rememberDevice(tokenHash: string, userId: string, credential: string, at: Date): Promise<void> {
     await this.#sql`
-      INSERT INTO known_devices (token_hash, user_id, created_at) VALUES (${tokenHash}, ${userId}, ${at})
+      INSERT INTO known_devices (token_hash, user_id, credential, created_at)
+      VALUES (${tokenHash}, ${userId}, ${credential}, ${at})
       ON CONFLICT (token_hash) DO NOTHING`;
   }
 
@@ -68,8 +69,9 @@ export class PostgresAccountStore implements AccountStore {
     return forgotten.length;
   }
 
-  async isKnownDevice(tokenHash: string): Promise<boolean> {
-    const [row] = await this.#sql`SELECT 1 FROM known_devices WHERE token_hash = ${tokenHash}`;
+  async isKnownDevice(tokenHash: string, credential: string): Promise<boolean> {
+    const [row] = await this.#sql`
+      SELECT 1 FROM known_devices WHERE token_hash = ${tokenHash} AND credential = ${credential}`;
     return row !== undefined;
   }
 }
