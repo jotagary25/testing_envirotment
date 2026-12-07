@@ -131,6 +131,22 @@ describe("recognising a session", () => {
     expect(await afterChange.authenticate(requestWith(cookie))).toBeNull();
   });
 
+  test("a session opened under another app secret is nobody", async () => {
+    const { cookie } = await (await authWith()).signIn({ username: "gary", password: PASSWORD }, null);
+
+    const otherSecret = await createAuth({
+      accounts,
+      username: "gary",
+      password: PASSWORD,
+      secret: "another-secret-another-secret-another-secret",
+      secureCookies: false,
+      limiter: createSignInLimiter(),
+      now: () => new Date(now),
+    });
+
+    expect(await otherSecret.authenticate(requestWith(cookie))).toBeNull();
+  });
+
   test("signing out ends the session and clears the cookie", async () => {
     const auth = await authWith();
     const { cookie, user } = await auth.signIn({ username: "gary", password: PASSWORD }, null);

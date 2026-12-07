@@ -42,6 +42,41 @@ describe("preparing a database", () => {
     }
   });
 
+  test.skipIf(!url)("a database already in use keeps its data and the record of what was applied", async () => {
+    const name = `in_use_${crypto.randomUUID().replaceAll("-", "")}`;
+    const admin = new SQL(Object.assign(new URL(url!), { pathname: "/postgres" }).toString());
+    await admin.unsafe(`CREATE DATABASE "${name}"`);
+    const sql = new SQL(Object.assign(new URL(url!), { pathname: `/${name}` }).toString());
+    try {
+      // The database as the app left it before sign-in and service keys existed.
+      await migrate(sql, ALL_MIGRATIONS.slice(0, 2));
+      const [recording] = await sql`
+        INSERT INTO recordings (filename, media_path, engine, language, participants, status, raw_response)
+        VALUES ('reunión.mp4', '/m/reunion.mp4', 'assemblyai', 'es', '["Gary"]'::jsonb, 'completed', '{"id":"job-1"}'::jsonb)
+        RETURNING id`;
+      await sql`INSERT INTO utterances (recording_id, position, speaker_label, start_ms, end_ms, text) VALUES (${recording.id}, 0, 'A', 0, 900, 'Hola.')`;
+      await sql`INSERT INTO speaker_names (recording_id, label, name) VALUES (${recording.id}, 'A', 'Gary')`;
+      const snapshot = async () =>
+        JSON.stringify([
+          await sql`SELECT * FROM recordings ORDER BY seq`,
+          await sql`SELECT * FROM utterances ORDER BY recording_id, position`,
+          await sql`SELECT * FROM speaker_names ORDER BY recording_id, label`,
+          await sql`SELECT * FROM schema_migrations WHERE id IN ('001_recordings', '002_decode_json_text_columns') ORDER BY id`,
+        ]);
+      const before = await snapshot();
+
+      await migrate(sql, ALL_MIGRATIONS);
+
+      expect(await snapshot()).toBe(before);
+      const [applied] = await sql`SELECT count(*)::int AS count FROM schema_migrations`;
+      expect(applied).toEqual({ count: ALL_MIGRATIONS.length });
+    } finally {
+      await sql.close();
+      await admin.unsafe(`DROP DATABASE "${name}"`);
+      await admin.close();
+    }
+  });
+
   test("two migrations cannot share an id", async () => {
     const neverUsed = {} as SQL;
 

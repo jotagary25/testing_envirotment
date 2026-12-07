@@ -29,8 +29,9 @@ On start the app creates every table it needs in the database, so an empty datab
 enough. Use a database of its own: the app creates a `schema_migrations` table, a name other
 applications also use.
 
-The app listens on `127.0.0.1` only. To open it to the internet, put a reverse proxy with
-HTTPS in front of it and set `APP_URL`.
+With Docker the app is published on `127.0.0.1` only. To open it to the internet, put a
+reverse proxy with HTTPS in front of it and set `APP_URL`. (Run directly with Bun, outside
+Docker, it listens on every network interface of the machine.)
 
 ## Variables
 
@@ -39,7 +40,7 @@ to `compose.yaml`.
 
 | Variable | Required | What it is |
 | --- | --- | --- |
-| `DATABASE_URL` | Yes | Where the PostgreSQL database is, in one line: user, password, server, port and database name. Example: `postgres://lab:the-password@db.example.com:5432/lab`. With Docker it may be left unset to use the local database of the `local-db` profile. |
+| `DATABASE_URL` | Yes | Where the PostgreSQL database is, in one line: user, password, server, port and database name. Example: `postgres://lab:the-password@db.example.com:5432/lab`. A password with special characters (`@`, `:`, `/`, `#`, `?`, `%`) has to be percent-encoded, for example `@` as `%40`. With Docker it may be left unset to use the local database of the `local-db` profile. |
 | `ADMIN_PASSWORD` | Yes | The password of the user `gary`. At least 12 characters. Changing it signs out every open session. |
 | `APP_SECRET` | Yes | A random text, at least 32 characters, that encrypts the service keys before they are stored in the database. Without it, anyone who can read the database or a backup of it could read your keys. Generate it once with `openssl rand -base64 48` and keep it: if it is lost or changed, the stored keys cannot be read and have to be typed again in Settings. |
 | `APP_URL` | When published | The address you open the app at, for example `https://lab.example.com`. With an `https` address the session cookie is only ever sent over HTTPS. It also tells the app which address its own page has when a proxy sits in front of it. Leave it unset while you only use the app on your machine. |
@@ -65,8 +66,8 @@ environment; it is never stored.
   everyone together.
 - Nothing answers without a session: not the transcripts, not the recordings, not the keys.
 
-What the user does is stored in the `activity_log` table: signing in (and each refused
-attempt), signing out, uploading a recording, renaming speakers, collecting a job again,
+What the user does is stored in the `activity_log` table: signing in, each wrong password
+(and, once per address, that further attempts were held back), signing out, uploading a recording, renaming speakers, collecting a job again,
 downloading a transcript, and setting or removing a service key. Reading and playing are
 not logged. A key or a password is never written to the log.
 

@@ -132,16 +132,27 @@ describe("the session", () => {
     expect(await actions()).toEqual([]);
   });
 
-  test("after repeated failures further attempts must wait", async () => {
+  test("after repeated failures further attempts must wait, and the hold is logged once", async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) await signIn("wrong-password-000");
 
     const response = await signIn();
+    await signIn();
+    await signIn("wrong-password-000");
 
     expect(response.status).toBe(429);
     expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
     expect(((await response.json()) as { error: string }).error).toContain("Too many failed attempts");
-    // Held-back attempts are not logged one by one: the log cannot be flooded.
-    expect((await actions()).filter(action => action === "session.sign_in_failed")).toHaveLength(3);
+    // Each wrong password is logged; the attempts held back afterwards are logged once, so the log cannot be flooded.
+    expect(await actions()).toEqual([
+      "session.sign_in_failed",
+      "session.sign_in_failed",
+      "session.sign_in_failed",
+      "session.sign_in_held_back",
+    ]);
+    const [hold] = await activity.recent(1);
+    expect(hold).toMatchObject({ user: null, section: null });
+    expect(hold!.address).toMatch(/127\.0\.0\.1|::1/);
+    expect(hold!.details.retryAfterSeconds).toBeGreaterThan(0);
   });
 
   test("signing out ends the session, clears the cookie and is logged", async () => {
@@ -261,6 +272,30 @@ describe("service keys", () => {
     expect(response.status).toBe(status);
     expect(typeof ((await response.json()) as { error: unknown }).error).toBe("string");
     expect(await actions()).toEqual(["session.signed_in"]);
+  });
+
+  test("a refused change leaves the stored keys and the log exactly as they were", async () => {
+    const session = await signedIn();
+    await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: session }));
+    const stored = JSON.stringify(await keyStore.list());
+    const loggedBefore = await actions();
+    const put = (service: string, body: unknown, headers: Record<string, string> = session) =>
+      call(`/backstage/keys/${service}`, json(body, { method: "PUT", headers }));
+
+    const refused = await Promise.all([
+      put("assemblyai", { key: "  " }),
+      put("assemblyai", { key: "two words" }),
+      put("assemblyai", { key: "x".repeat(513) }),
+      put("assemblyai", { key: 42 }),
+      put("openai", { key: KEY }),
+      put("assemblyai", { key: "another-key-000000000" }, { ...session, origin: "https://evil.example" }),
+      put("assemblyai", { key: "another-key-000000000" }, {}),
+      call("/backstage/keys/assemblyai", { method: "DELETE" }),
+    ]);
+
+    expect(refused.map(response => response.status)).toEqual([400, 400, 400, 400, 404, 403, 401, 401]);
+    expect(JSON.stringify(await keyStore.list())).toBe(stored);
+    expect(await actions()).toEqual(loggedBefore);
   });
 
   test("removing the key of a service that does not exist is not found", async () => {

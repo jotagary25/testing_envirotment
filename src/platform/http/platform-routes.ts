@@ -44,6 +44,30 @@ export function createPlatformRoutes(dependencies: PlatformDependencies): Server
   const { auth, guard, vault, activity } = dependencies;
   const viewOf = (user: SessionView): SessionView => ({ username: user.username, role: user.role });
 
+  /** Until when the hold of each address is already in the log. */
+  const loggedHolds = new Map<string, number>();
+
+  /**
+   * Attempts held back by the sign-in limit are logged once per address and hold,
+   * not one by one: whoever causes the hold must not also be able to fill the log.
+   */
+  async function recordHold(address: string | null, refusal: HttpError): Promise<void> {
+    const key = address ?? "";
+    const now = Date.now();
+    if ((loggedHolds.get(key) ?? 0) > now) return;
+    for (const [held, until] of loggedHolds) if (until <= now) loggedHolds.delete(held);
+    const retryAfterSeconds = Number(refusal.headers["retry-after"]) || 0;
+    loggedHolds.set(key, now + retryAfterSeconds * 1000);
+    await activity.record({
+      user: null,
+      action: "session.sign_in_held_back",
+      section: null,
+      target: null,
+      details: { retryAfterSeconds },
+      address,
+    });
+  }
+
   const session: ServerRoutes = {
     "/backstage/session": {
       GET: answering(async request => {
@@ -61,7 +85,8 @@ export function createPlatformRoutes(dependencies: PlatformDependencies): Server
           await activity.record({ user, action: "session.signed_in", section: null, target: null, details: {}, address });
           return Response.json(viewOf(user), { headers: { "set-cookie": cookie } });
         } catch (error) {
-          // Only a refused attempt is logged; what was typed is not, since a password is sometimes typed as the user.
+          if (error instanceof HttpError && error.status === 429) await recordHold(address, error);
+          // What was typed is not logged, since a password is sometimes typed as the user.
           if (error instanceof HttpError && error.status === 401) {
             await activity.record({
               user: null,
