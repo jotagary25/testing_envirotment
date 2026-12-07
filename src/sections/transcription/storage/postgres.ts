@@ -1,6 +1,7 @@
 /** Postgres RecordingStore: recordings, their utterances and speaker names. */
 
 import type { SQL } from "bun";
+import type { Migration } from "../../../platform/storage/migrations.ts";
 import type { EngineId } from "../domain/engine.ts";
 import type {
   NewRecording,
@@ -12,7 +13,22 @@ import type {
 import { UNFINISHED_STATUSES } from "../domain/recordings.ts";
 import type { SpeakerNames } from "../domain/transcript.ts";
 
-const MIGRATIONS = (): ReadonlyArray<{ id: string; statements: string }> => [
+/**
+ * The first version wrote JSON columns as JSON text inside jsonb (a jsonb string holding
+ * the document). This turns such values into the document itself; other rows are left alone.
+ *
+ * Text that JSON accepts but jsonb rejects (a NUL or lone-surrogate escape) is skipped
+ * instead of aborting the migration: that row stays as text, which the store still reads.
+ */
+export const DECODE_JSON_TEXT_COLUMNS = `
+  UPDATE recordings SET participants = (participants #>> '{}')::jsonb
+  WHERE jsonb_typeof(participants) = 'string' AND pg_input_is_valid(participants #>> '{}', 'jsonb');
+  UPDATE recordings SET raw_response = (raw_response #>> '{}')::jsonb
+  WHERE jsonb_typeof(raw_response) = 'string' AND pg_input_is_valid(raw_response #>> '{}', 'jsonb');
+`;
+
+/** The Transcription section's tables. Ids are never changed: databases in use have already applied them. */
+export const TRANSCRIPTION_MIGRATIONS: readonly Migration[] = [
   {
     id: "001_recordings",
     statements: `
@@ -51,34 +67,6 @@ const MIGRATIONS = (): ReadonlyArray<{ id: string; statements: string }> => [
   },
   { id: "002_decode_json_text_columns", statements: DECODE_JSON_TEXT_COLUMNS },
 ];
-
-/**
- * The first version wrote JSON columns as JSON text inside jsonb (a jsonb string holding
- * the document). This turns such values into the document itself; other rows are left alone.
- *
- * Text that JSON accepts but jsonb rejects (a NUL or lone-surrogate escape) is skipped
- * instead of aborting the migration: that row stays as text, which the store still reads.
- */
-export const DECODE_JSON_TEXT_COLUMNS = `
-  UPDATE recordings SET participants = (participants #>> '{}')::jsonb
-  WHERE jsonb_typeof(participants) = 'string' AND pg_input_is_valid(participants #>> '{}', 'jsonb');
-  UPDATE recordings SET raw_response = (raw_response #>> '{}')::jsonb
-  WHERE jsonb_typeof(raw_response) = 'string' AND pg_input_is_valid(raw_response #>> '{}', 'jsonb');
-`;
-
-/** Apply every migration that has not run yet, each in its own transaction. */
-export async function migrate(sql: SQL): Promise<void> {
-  await sql`CREATE TABLE IF NOT EXISTS schema_migrations (id text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  for (const migration of MIGRATIONS()) {
-    await sql.begin(async tx => {
-      await tx`SELECT pg_advisory_xact_lock(727274)`;
-      const [applied] = await tx`SELECT 1 FROM schema_migrations WHERE id = ${migration.id}`;
-      if (applied) return;
-      await tx.unsafe(migration.statements);
-      await tx`INSERT INTO schema_migrations (id) VALUES (${migration.id})`;
-    });
-  }
-}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INSERT_CHUNK = 500;

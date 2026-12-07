@@ -1,6 +1,7 @@
 import { SQL } from "bun";
 import { afterAll, describe, expect, test } from "bun:test";
-import { DECODE_JSON_TEXT_COLUMNS, PostgresRecordingStore, migrate } from "./postgres.ts";
+import { migrate } from "../../../platform/storage/migrations.ts";
+import { DECODE_JSON_TEXT_COLUMNS, PostgresRecordingStore, TRANSCRIPTION_MIGRATIONS } from "./postgres.ts";
 import { describeRecordingStore } from "./store-contract.ts";
 
 // Point TEST_DATABASE_URL at a disposable database: every test empties its tables.
@@ -18,7 +19,7 @@ if (!url) {
   await admin.close();
 
   const sql = new SQL(url);
-  await migrate(sql);
+  await migrate(sql, TRANSCRIPTION_MIGRATIONS);
   afterAll(() => sql.close());
 
   describe("PostgresRecordingStore JSON columns", () => {
