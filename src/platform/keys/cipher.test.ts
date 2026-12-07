@@ -25,14 +25,14 @@ describe("sealing a service key", () => {
     const sealed = await (await createCipher(SECRET)).seal(KEY, "assemblyai");
     const other = await createCipher("another-secret-another-secret-another-secret");
 
-    expect(other.open(sealed, "assemblyai")).rejects.toBeInstanceOf(UnreadableSecretError);
+    await expect(other.open(sealed, "assemblyai")).rejects.toBeInstanceOf(UnreadableSecretError);
   });
 
   test("a key sealed for one service cannot be opened as another's", async () => {
     const cipher = await createCipher(SECRET);
     const sealed = await cipher.seal(KEY, "assemblyai");
 
-    expect(cipher.open(sealed, "soniox")).rejects.toBeInstanceOf(UnreadableSecretError);
+    await expect(cipher.open(sealed, "soniox")).rejects.toBeInstanceOf(UnreadableSecretError);
   });
 
   test.each([["plain-text"], ["v1.AAAA"], ["v1.!!!.???"], ["v9.AAAA.BBBB"], [""]])(
@@ -40,7 +40,7 @@ describe("sealing a service key", () => {
     async sealed => {
       const cipher = await createCipher(SECRET);
 
-      expect(cipher.open(sealed, "assemblyai")).rejects.toBeInstanceOf(UnreadableSecretError);
+      await expect(cipher.open(sealed, "assemblyai")).rejects.toBeInstanceOf(UnreadableSecretError);
     },
   );
 });

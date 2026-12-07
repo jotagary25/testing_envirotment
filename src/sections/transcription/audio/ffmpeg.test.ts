@@ -41,12 +41,12 @@ describe("extractAudio", () => {
     const silent = join(dir, "silent.mp4");
     await makeMedia(silent, false);
 
-    expect(extractAudio(silent, join(dir, "silent.mp3"))).rejects.toThrow(AudioExtractionError);
-    expect(extractAudio(silent, join(dir, "silent.mp3"))).rejects.toThrow("silent.mp4");
+    await expect(extractAudio(silent, join(dir, "silent.mp3"))).rejects.toThrow(AudioExtractionError);
+    await expect(extractAudio(silent, join(dir, "silent.mp3"))).rejects.toThrow("silent.mp4");
   });
 
   test("a missing media file is rejected", async () => {
-    expect(extractAudio(join(dir, "nope.mp4"), join(dir, "nope.mp3"))).rejects.toThrow("nope.mp4");
+    await expect(extractAudio(join(dir, "nope.mp4"), join(dir, "nope.mp3"))).rejects.toThrow("nope.mp4");
   });
 });
 
@@ -65,6 +65,6 @@ describe("probeDurationMs", () => {
     const text = join(dir, "notes.txt");
     await Bun.write(text, "not a recording");
 
-    expect(probeDurationMs(text)).rejects.toThrow(AudioExtractionError);
+    await expect(probeDurationMs(text)).rejects.toThrow(AudioExtractionError);
   });
 });

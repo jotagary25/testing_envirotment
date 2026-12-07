@@ -80,7 +80,7 @@ describe("preparing a database", () => {
   test("two migrations cannot share an id", async () => {
     const neverUsed = {} as SQL;
 
-    expect(migrate(neverUsed, [ALL_MIGRATIONS[0]!, ALL_MIGRATIONS[0]!])).rejects.toThrow(/share the id/);
+    await expect(migrate(neverUsed, [ALL_MIGRATIONS[0]!, ALL_MIGRATIONS[0]!])).rejects.toThrow(/share the id/);
   });
 
   test("the ids already applied to databases in use are still there, first and unchanged", () => {

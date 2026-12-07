@@ -80,13 +80,13 @@ describe("the services and their keys", () => {
   });
 
   test.each([[""], ["   "], ["two words"], ["x".repeat(513)]])("a key like %p is refused and nothing is stored", async key => {
-    expect(vault.save("assemblyai", key, "gary")).rejects.toBeInstanceOf(InvalidKeyError);
+    await expect(vault.save("assemblyai", key, "gary")).rejects.toBeInstanceOf(InvalidKeyError);
     expect(await vault.read("assemblyai")).toBeNull();
   });
 
   test("a service the app does not know is refused", async () => {
-    expect(vault.save("openai", KEY, "gary")).rejects.toBeInstanceOf(UnknownServiceError);
-    expect(vault.remove("openai", "gary")).rejects.toBeInstanceOf(UnknownServiceError);
+    await expect(vault.save("openai", KEY, "gary")).rejects.toBeInstanceOf(UnknownServiceError);
+    await expect(vault.remove("openai", "gary")).rejects.toBeInstanceOf(UnknownServiceError);
     expect(await vault.read("openai")).toBeNull();
   });
 
