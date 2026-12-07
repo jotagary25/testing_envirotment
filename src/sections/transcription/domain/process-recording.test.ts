@@ -48,7 +48,7 @@ function setup(script: Script = {}) {
   const removed: string[] = [];
   const dependencies: PipelineDependencies = {
     store,
-    engines: { get: id => (id === "assemblyai" ? engine : undefined) },
+    engines: { get: async id => (id === "assemblyai" ? engine : undefined) },
     extractAudio: async (mediaPath, destination) => {
       events.push(`extract:${mediaPath}`);
       return destination;

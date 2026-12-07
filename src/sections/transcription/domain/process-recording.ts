@@ -14,7 +14,7 @@ import { speakerLabels, type SpeakerNames, type Utterance } from "./transcript.t
 
 export interface PipelineDependencies {
   store: RecordingStore;
-  engines: { get(id: EngineId): TranscriptionEngine | undefined };
+  engines: { get(id: EngineId): Promise<TranscriptionEngine | undefined> };
   extractAudio(mediaPath: string, destination: string): Promise<string>;
   removeFile(path: string): Promise<void>;
   /** Directory for the temporary audio extracted from a recording. */
@@ -27,9 +27,9 @@ export async function processRecording(id: string, dependencies: PipelineDepende
   try {
     const recording = await store.get(id);
     if (!recording) return;
-    const engine = dependencies.engines.get(recording.engine);
+    const engine = await dependencies.engines.get(recording.engine);
     if (!engine) {
-      await store.setStatus(id, "failed", `The ${recording.engine} engine is not configured: its API key is missing.`);
+      await store.setStatus(id, "failed", `The ${recording.engine} engine is not configured: its key is missing. Add it in Settings.`);
       return;
     }
 

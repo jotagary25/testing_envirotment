@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { signedInRoutes, type LoggedAction } from "../../../platform/http/testing.ts";
 import { MemoryRecordingStore } from "../storage/memory.ts";
 import { createApiRoutes } from "./api.ts";
 import type { EngineOption, RecordingDetail, RecordingSummary } from "./contract.ts";
@@ -23,6 +24,7 @@ let store: MemoryRecordingStore;
 let started: string[];
 let probe: (path: string) => Promise<number>;
 let wordTimings: Array<Array<{ text: string; startMs: number; endMs: number }>> | null;
+let logged: LoggedAction[];
 
 beforeAll(async () => {
   mediaDir = await mkdtemp(join(tmpdir(), "transcriptor-api-"));
@@ -38,12 +40,11 @@ beforeEach(async () => {
   started = [];
   probe = async () => 47 * 60 * 1000;
   wordTimings = null;
-  server = Bun.serve({
-    port: 0,
-    routes: createApiRoutes({
+  logged = [];
+  const routes = createApiRoutes({
       store,
       engines: {
-        options: () => ENGINES,
+        options: async () => ENGINES,
         parser: () => ({
           parse: raw => {
             if (!wordTimings || !raw) throw new Error("no stored response");
@@ -55,7 +56,10 @@ beforeEach(async () => {
       startProcessing: id => void started.push(id),
       probeDurationMs: path => probe(path),
       mediaDir,
-    }),
+  });
+  server = Bun.serve({
+    port: 0,
+    routes: signedInRoutes(routes, logged),
     fetch: () => new Response("Not found", { status: 404 }),
   });
 });
@@ -117,11 +121,11 @@ describe("uploading a recording", () => {
     expect(await store.list()).toEqual([]);
   });
 
-  test("an engine without its API key is rejected", async () => {
+  test("an engine without its key is rejected, pointing to where the key is set", async () => {
     const response = await upload({ engine: "soniox" });
 
     expect(response.status).toBe(400);
-    expect(((await response.json()) as { error: string }).error).toContain("API key");
+    expect(((await response.json()) as { error: string }).error).toBe("Soniox is not configured: its key is missing. Add it in Settings.");
     expect(started).toEqual([]);
   });
 
@@ -379,5 +383,70 @@ describe("collecting a job again", () => {
 
     expect((await api(`/backstage/transcription/recordings/${summary.id}/resume`, { method: "POST" })).status).toBe(409);
     expect(started).toEqual([]);
+  });
+});
+
+describe("what the user did is logged", () => {
+  test("an upload is logged with the recording, its file, engine and duration", async () => {
+    const summary = (await (await upload({ engine: "assemblyai" })).json()) as RecordingSummary;
+
+    expect(logged).toEqual([
+      {
+        action: "recording_uploaded",
+        target: summary.id,
+        details: { filename: "Weekly sync (1).mp4", engine: "assemblyai", durationMs: 47 * 60 * 1000 },
+      },
+    ]);
+  });
+
+  test("a rejected upload is not logged", async () => {
+    await upload({ engine: "soniox" });
+    await upload({}, null);
+
+    expect(logged).toEqual([]);
+  });
+
+  test("renaming speakers is logged with the labels that changed, not the names", async () => {
+    const id = await completedRecording();
+
+    await api(`/backstage/transcription/recordings/${id}/speakers`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ names: { B: "María" } }),
+    });
+    await api(`/backstage/transcription/recordings/${id}/speakers`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ names: { Z: "Nobody" } }),
+    });
+
+    expect(logged).toEqual([{ action: "speakers_renamed", target: id, details: { labels: ["B"] } }]);
+  });
+
+  test("collecting a job again and downloading the Markdown are logged", async () => {
+    const id = await completedRecording();
+    const failed = await store.create({ filename: "f.mp4", mediaPath: "/media/f.mp4", engine: "assemblyai", language: "es", participants: [], durationMs: 1 });
+    await store.setJob(failed.id, "job-1");
+    await store.setStatus(failed.id, "failed", "gave up waiting");
+
+    await api(`/backstage/transcription/recordings/${failed.id}/resume`, { method: "POST" });
+    await api(`/backstage/transcription/recordings/${id}/markdown`);
+
+    expect(logged).toEqual([
+      { action: "job_collected_again", target: failed.id },
+      { action: "markdown_downloaded", target: id },
+    ]);
+  });
+
+  test("reading, playing and subtitles are not logged", async () => {
+    const id = await completedRecording();
+
+    await api("/backstage/transcription/engines");
+    await api("/backstage/transcription/recordings");
+    await api(`/backstage/transcription/recordings/${id}`);
+    await api(`/backstage/transcription/recordings/${id}/media`);
+    await api(`/backstage/transcription/recordings/${id}/subtitles.vtt`);
+
+    expect(logged).toEqual([]);
   });
 });

@@ -1,4 +1,4 @@
-/** The JSON API described in `contract.ts`, as routes for `Bun.serve`. */
+/** The addresses described in `contract.ts`, as the Transcription section's routes. */
 
 import { rm } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
@@ -12,12 +12,13 @@ import {
   speakerLabels,
   summarizeSpeakers,
 } from "../domain/transcript.ts";
+import { HttpError, type RouteContext, type SectionRoutes } from "../../../platform/http/routes.ts";
 import type { EngineOption, RecordingDetail, RecordingSummary } from "./contract.ts";
 
 export interface ApiDependencies {
   store: RecordingStore;
   engines: {
-    options(): EngineOption[];
+    options(): Promise<EngineOption[]>;
     /** Interprets a stored provider response, to recover word timings for subtitles. */
     parser?(id: EngineId): { parse(raw: unknown): EngineResult } | undefined;
   };
@@ -26,30 +27,6 @@ export interface ApiDependencies {
   probeDurationMs(mediaPath: string): Promise<number>;
   /** Directory where uploaded recordings are kept. */
   mediaDir: string;
-}
-
-class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-type Handler = (request: Bun.BunRequest<string>) => Promise<Response>;
-
-/** Turns thrown `HttpError`s into `{ error }` answers and hides unexpected failures behind a 500. */
-function handle(handler: Handler): Handler {
-  return async request => {
-    try {
-      return await handler(request);
-    } catch (error) {
-      if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status });
-      console.error(error);
-      return Response.json({ error: "Unexpected server error. Check the server log." }, { status: 500 });
-    }
-  };
 }
 
 function minutes(milliseconds: number): string {
@@ -70,7 +47,7 @@ function toSummary(recording: Recording): RecordingSummary {
   };
 }
 
-export function createApiRoutes(dependencies: ApiDependencies) {
+export function createApiRoutes(dependencies: ApiDependencies): SectionRoutes {
   const { store } = dependencies;
 
   async function find(id: string): Promise<Recording> {
@@ -89,7 +66,7 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     };
   }
 
-  async function upload(request: Request): Promise<Response> {
+  async function upload(request: Request, context: RouteContext): Promise<Response> {
     const form = await request.formData().catch(() => {
       throw new HttpError(400, "Send the recording as multipart/form-data.");
     });
@@ -97,9 +74,11 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     if (!(file instanceof File) || file.size === 0) throw new HttpError(400, "Choose a recording to upload.");
 
     const engineId = String(form.get("engine") || "assemblyai");
-    const engine = dependencies.engines.options().find(option => option.id === engineId);
+    const engine = (await dependencies.engines.options()).find(option => option.id === engineId);
     if (!engine) throw new HttpError(400, `Unknown engine: ${engineId}.`);
-    if (!engine.configured) throw new HttpError(400, `${engine.label} is not configured: its API key is missing.`);
+    if (!engine.configured) {
+      throw new HttpError(400, `${engine.label} is not configured: its key is missing. Add it in Settings.`);
+    }
 
     const language = String(form.get("language") || "es").trim() || "es";
     const participants = String(form.get("participants") || "")
@@ -129,12 +108,13 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     }
 
     const recording = await store.create({ filename, mediaPath, engine: engine.id, language, participants, durationMs });
+    await context.log("recording_uploaded", { target: recording.id, details: { filename, engine: engine.id, durationMs } });
     dependencies.startProcessing(recording.id);
     return Response.json(toSummary(recording), { status: 201 });
   }
 
-  async function renameSpeakers(request: Bun.BunRequest<"/backstage/transcription/recordings/:id/speakers">): Promise<Response> {
-    const recording = await find(request.params.id);
+  async function renameSpeakers(request: Bun.BunRequest<string>, context: RouteContext): Promise<Response> {
+    const recording = await find(request.params.id as string);
     const body = (await request.json().catch(() => null)) as { names?: unknown } | null;
     const names = body?.names;
     const valid =
@@ -147,6 +127,7 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     try {
       const merged = nameSpeakers(speakerLabels(transcript.utterances), transcript.speakerNames, names as Record<string, string>);
       await store.saveSpeakerNames(recording.id, merged);
+      await context.log("speakers_renamed", { target: recording.id, details: { labels: Object.keys(names as object) } });
     } catch (error) {
       if (error instanceof UnknownSpeakerError) throw new HttpError(400, error.message);
       throw error;
@@ -154,21 +135,22 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     return Response.json(await toDetail(recording));
   }
 
-  async function resume(request: Bun.BunRequest<"/backstage/transcription/recordings/:id/resume">): Promise<Response> {
-    const recording = await find(request.params.id);
+  async function resume(request: Bun.BunRequest<string>, context: RouteContext): Promise<Response> {
+    const recording = await find(request.params.id as string);
     if (recording.status !== "failed" || recording.providerJobId === null) {
       throw new HttpError(409, "This recording has no submitted job to collect.");
     }
     await store.setStatus(recording.id, "transcribing");
+    await context.log("job_collected_again", { target: recording.id });
     dependencies.startProcessing(recording.id);
     return Response.json(toSummary(await find(recording.id)));
   }
 
-  async function markdown(request: Bun.BunRequest<"/backstage/transcription/recordings/:id/markdown">): Promise<Response> {
-    const recording = await find(request.params.id);
+  async function markdown(request: Bun.BunRequest<string>, context: RouteContext): Promise<Response> {
+    const recording = await find(request.params.id as string);
     if (recording.status !== "completed") throw new HttpError(409, "The transcript is not ready yet.");
     const transcript = await store.getTranscript(recording.id);
-    const engine = dependencies.engines.options().find(option => option.id === recording.engine);
+    const engine = (await dependencies.engines.options()).find(option => option.id === recording.engine);
     const document = renderMarkdown({
       title: recording.filename,
       engine: engine?.label ?? recording.engine,
@@ -178,6 +160,7 @@ export function createApiRoutes(dependencies: ApiDependencies) {
       speakerNames: transcript.speakerNames,
     });
     const name = `${basename(recording.filename, extname(recording.filename)).replace(/["\\]/g, "_")}.md`;
+    await context.log("markdown_downloaded", { target: recording.id });
     return new Response(document, {
       headers: {
         "content-type": "text/markdown; charset=utf-8",
@@ -187,8 +170,8 @@ export function createApiRoutes(dependencies: ApiDependencies) {
   }
 
   /** Serves the uploaded recording. Range requests let the player seek without downloading the whole file. */
-  async function media(request: Bun.BunRequest<"/backstage/transcription/recordings/:id/media">): Promise<Response> {
-    const recording = await find(request.params.id);
+  async function media(request: Bun.BunRequest<string>): Promise<Response> {
+    const recording = await find(request.params.id as string);
     const file = Bun.file(recording.mediaPath);
     if (!(await file.exists())) throw new HttpError(404, "The recording file is no longer available.");
     const headers = { "accept-ranges": "bytes", "content-type": file.type || "application/octet-stream" };
@@ -221,8 +204,8 @@ export function createApiRoutes(dependencies: ApiDependencies) {
     return [...utterances];
   }
 
-  async function subtitles(request: Bun.BunRequest<"/backstage/transcription/recordings/:id/subtitles.vtt">): Promise<Response> {
-    const recording = await find(request.params.id);
+  async function subtitles(request: Bun.BunRequest<string>): Promise<Response> {
+    const recording = await find(request.params.id as string);
     if (recording.status !== "completed") throw new HttpError(409, "The transcript is not ready yet.");
     const transcript = await store.getTranscript(recording.id);
     const cues = buildCues(await withWordTimings(recording, transcript.utterances), transcript.speakerNames);
@@ -232,18 +215,18 @@ export function createApiRoutes(dependencies: ApiDependencies) {
   }
 
   return {
-    "/backstage/transcription/engines": { GET: handle(async () => Response.json(dependencies.engines.options())) },
+    "/backstage/transcription/engines": { GET: async () => Response.json(await dependencies.engines.options()) },
     "/backstage/transcription/recordings": {
-      GET: handle(async () => Response.json((await store.list()).map(toSummary))),
-      POST: handle(upload),
+      GET: async () => Response.json((await store.list()).map(toSummary)),
+      POST: upload,
     },
     "/backstage/transcription/recordings/:id": {
-      GET: handle(async request => Response.json(await toDetail(await find(request.params.id as string)))),
+      GET: async request => Response.json(await toDetail(await find(request.params.id as string))),
     },
-    "/backstage/transcription/recordings/:id/speakers": { PUT: handle(renameSpeakers as Handler) },
-    "/backstage/transcription/recordings/:id/resume": { POST: handle(resume as Handler) },
-    "/backstage/transcription/recordings/:id/markdown": { GET: handle(markdown as Handler) },
-    "/backstage/transcription/recordings/:id/media": { GET: handle(media as Handler) },
-    "/backstage/transcription/recordings/:id/subtitles.vtt": { GET: handle(subtitles as Handler) },
+    "/backstage/transcription/recordings/:id/speakers": { PUT: renameSpeakers },
+    "/backstage/transcription/recordings/:id/resume": { POST: resume },
+    "/backstage/transcription/recordings/:id/markdown": { GET: markdown },
+    "/backstage/transcription/recordings/:id/media": { GET: media },
+    "/backstage/transcription/recordings/:id/subtitles.vtt": { GET: subtitles },
   };
 }

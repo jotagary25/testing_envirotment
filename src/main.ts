@@ -1,26 +1,73 @@
-/** Composition root: database, engines, pipeline and the HTTP server. */
+/** Composition root: configuration, database, sign-in, service keys, the sections and the HTTP server. */
 
 import { SQL } from "bun";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { ALL_MIGRATIONS } from "./migrations.ts";
+import { neverFailing } from "./platform/activity/activity-log.ts";
+import { PostgresActivityLog } from "./platform/activity/postgres-activity-log.ts";
+import { createAuth } from "./platform/auth/auth.ts";
+import { createGuard } from "./platform/auth/guard.ts";
+import { PostgresAccountStore } from "./platform/auth/postgres-accounts.ts";
+import { createSignInLimiter } from "./platform/auth/sign-in-limit.ts";
+import { ConfigError, readConfig } from "./platform/config.ts";
+import { createPlatformRoutes } from "./platform/http/platform-routes.ts";
+import { createCipher } from "./platform/keys/cipher.ts";
+import { PostgresKeyStore } from "./platform/keys/postgres-key-store.ts";
+import { createVault } from "./platform/keys/vault.ts";
+import { migrate } from "./platform/storage/migrations.ts";
 import { extractAudio, probeDurationMs } from "./sections/transcription/audio/ffmpeg.ts";
+import { processRecording } from "./sections/transcription/domain/process-recording.ts";
 import { createEngineRegistry } from "./sections/transcription/engines/registry.ts";
 import { createApiRoutes } from "./sections/transcription/http/api.ts";
-import { PostgresRecordingStore, migrate } from "./sections/transcription/storage/postgres.ts";
-import { processRecording } from "./sections/transcription/domain/process-recording.ts";
+import { TRANSCRIPTION_SECTION, TRANSCRIPTION_SERVICES } from "./sections/transcription/section.ts";
+import { PostgresRecordingStore } from "./sections/transcription/storage/postgres.ts";
 import index from "./web/index.html";
 
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) throw new Error("DATABASE_URL is not set");
-const mediaDir = process.env.MEDIA_DIR ?? "./data/media";
-const workDir = join(mediaDir, ".work");
+/** The one user of the app. */
+const ADMIN_USERNAME = "gary";
+
+function configOrExit() {
+  try {
+    return readConfig(process.env);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+
+const config = configOrExit();
+const workDir = join(config.mediaDir, ".work");
 await mkdir(workDir, { recursive: true });
 
-const sql = new SQL(databaseUrl);
-await migrate(sql);
-const store = new PostgresRecordingStore(sql);
-const engines = createEngineRegistry(process.env);
+const sql = new SQL(config.databaseUrl);
+await migrate(sql, ALL_MIGRATIONS);
 
+// What every section shares: who is signed in, what was done, and the service keys.
+const activity = neverFailing(new PostgresActivityLog(sql));
+const auth = await createAuth({
+  accounts: new PostgresAccountStore(sql),
+  username: ADMIN_USERNAME,
+  password: config.adminPassword,
+  secret: config.appSecret,
+  secureCookies: config.appUrl?.protocol === "https:",
+  limiter: createSignInLimiter(),
+});
+const guard = createGuard({ auth, activity, appUrl: config.appUrl });
+const vault = await createVault({
+  store: new PostgresKeyStore(sql),
+  cipher: await createCipher(config.appSecret),
+  services: [...TRANSCRIPTION_SERVICES],
+});
+for (const service of await vault.importFromEnvironment(process.env)) {
+  await activity.record({ user: null, action: "keys.imported_from_environment", section: null, target: service, details: {}, address: null });
+  console.log(`Imported the ${service} key from the environment; it is now managed in Settings.`);
+}
+
+// The Transcription section.
+const store = new PostgresRecordingStore(sql);
+const engines = createEngineRegistry({ readKey: service => vault.read(service), demo: config.demoEngine });
 const startProcessing = (id: string) =>
   void processRecording(id, { store, engines, extractAudio, removeFile: path => rm(path, { force: true }), workDir });
 
@@ -28,17 +75,21 @@ const startProcessing = (id: string) =>
 for (const recording of await store.listUnfinished()) startProcessing(recording.id);
 
 const server = Bun.serve({
-  port: Number(process.env.PORT ?? 3000),
+  port: config.port,
   // Recordings are large; the default limit is 128 MB.
   maxRequestBodySize: 8 * 1024 ** 3,
   development: process.env.NODE_ENV !== "production" && { hmr: true },
   routes: {
     "/": index,
-    ...createApiRoutes({ store, engines, startProcessing, probeDurationMs, mediaDir }),
+    ...createPlatformRoutes({ auth, guard, vault, activity }),
+    ...guard.protect(
+      TRANSCRIPTION_SECTION.id,
+      createApiRoutes({ store, engines, startProcessing, probeDurationMs, mediaDir: config.mediaDir }),
+    ),
   },
   fetch: () => Response.json({ error: "Not found." }, { status: 404 }),
 });
 
-const configured = engines.options().filter(option => option.configured).map(option => option.label);
-console.log(`transcriptor listening on ${server.url}`);
-console.log(configured.length > 0 ? `Engines ready: ${configured.join(", ")}` : "No engine is configured: add an API key to .env");
+const ready = (await engines.options()).filter(option => option.configured).map(option => option.label);
+console.log(`Listening on ${server.url}`);
+console.log(ready.length > 0 ? `Engines ready: ${ready.join(", ")}` : "No engine has a key yet: add one in Settings.");
