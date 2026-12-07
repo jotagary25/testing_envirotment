@@ -59,9 +59,16 @@ export const PLATFORM_MIGRATIONS: readonly Migration[] = [
       CREATE TABLE known_devices (
         token_hash text PRIMARY KEY,
         user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-        credential text NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
       );
+    `,
+  },
+  {
+    // A browser only counts as known under the password it signed in with. Rows from before
+    // this column get an empty value, which no password matches: those browsers are forgotten.
+    id: "platform_005_known_devices_credential",
+    statements: `
+      ALTER TABLE known_devices ADD COLUMN credential text NOT NULL DEFAULT '';
     `,
   },
 ];
