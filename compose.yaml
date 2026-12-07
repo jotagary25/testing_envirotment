@@ -1,9 +1,36 @@
-# Local stack: the web app and its database. Credentials here are for local use only;
-# both ports are bound to 127.0.0.1.
+# The app, and optionally a local database for it. Every variable is described in the README.
+#
+#   docker compose up --build                      the app, connected to the database in DATABASE_URL
+#   docker compose --profile local-db up --build   the app plus a PostgreSQL that only this machine reaches
+#
+# The app is published on 127.0.0.1 only: put a reverse proxy with HTTPS in front of it to open it to the internet.
 services:
+  app:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Without DATABASE_URL the app uses the local database of the `local-db` profile.
+      DATABASE_URL: ${DATABASE_URL:-postgres://transcriptor:transcriptor@db:5432/transcriptor}
+      # Inside the container these two are fixed; PORT and MEDIA_DIR choose where they appear on the host.
+      MEDIA_DIR: /data/media
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      # MEDIA_DIR: a folder of this machine for the uploaded recordings. Unset, a Docker volume keeps them.
+      - ${MEDIA_DIR:-media}:/data/media
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+
   db:
+    profiles: ["local-db"]
     image: postgres:18.6-alpine
     environment:
+      # For local use only: this database is reachable from this machine alone.
       POSTGRES_USER: transcriptor
       POSTGRES_PASSWORD: transcriptor
       POSTGRES_DB: transcriptor
@@ -16,23 +43,6 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-
-  app:
-    build: .
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      DATABASE_URL: postgres://transcriptor:transcriptor@db:5432/transcriptor
-      MEDIA_DIR: /data/media
-      PORT: "3000"
-    ports:
-      - "127.0.0.1:3000:3000"
-    volumes:
-      - media:/data/media
-    depends_on:
-      db:
-        condition: service_healthy
 
 volumes:
   db-data:
