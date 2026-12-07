@@ -143,6 +143,21 @@ describe("the session", () => {
     expect(await actions()).toEqual([]);
   });
 
+  test("a sign-in body is read up to 4096 bytes and refused from 4097, declared or streamed", async () => {
+    const credentials = JSON.stringify({ username: "gary", password: PASSWORD });
+    const padded = (bytes: number) => credentials + " ".repeat(bytes - credentials.length);
+    const post = (body: BodyInit) => call("/backstage/session", { method: "POST", headers: { "content-type": "application/json" }, body });
+
+    const statuses = [
+      (await post(padded(4096))).status,
+      (await post(new Response(padded(4096)).body!)).status,
+      (await post(padded(4097))).status,
+      (await post(new Response(padded(4097)).body!)).status,
+    ];
+
+    expect(statuses).toEqual([200, 200, 413, 413]);
+  });
+
   test("after repeated failures further attempts must wait, and the hold is logged once", async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) await signIn("wrong-password-000");
 
@@ -187,6 +202,28 @@ describe("the session", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.getSetCookie().map(cookie => cookie.split("=")[0])).toEqual([SESSION_COOKIE]);
+  });
+
+  test("only a successful sign-in marks a browser as known", async () => {
+    const session = await signedIn();
+    const marks = (response: Response) => response.headers.getSetCookie().filter(cookie => cookie.startsWith(`${DEVICE_COOKIE}=`));
+
+    const refused = await signIn("wrong-password-000");
+    const asked = await call("/backstage/session", { headers: session });
+    const signedOut = await call("/backstage/session", { method: "DELETE", headers: session });
+    for (let attempt = 0; attempt < 3; attempt += 1) await signIn("wrong-password-000");
+    const held = await signIn();
+
+    expect([refused.status, asked.status, signedOut.status, held.status]).toEqual([401, 200, 204, 429]);
+    expect([refused, asked, signedOut, held].flatMap(marks)).toEqual([]);
+  });
+
+  test("the mark of a known browser, sent as if it were the session, opens nothing", async () => {
+    const device = (await signIn()).headers.getSetCookie()[1]!.split(";")[0]!.split("=")[1]!;
+
+    const response = await call("/backstage/keys", { headers: { cookie: `${SESSION_COOKIE}=${device}` } });
+
+    expect(response.status).toBe(401);
   });
 
   test("signing out keeps the browser known", async () => {

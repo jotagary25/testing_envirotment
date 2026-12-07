@@ -142,13 +142,17 @@ export async function createAuth(options: AuthOptions): Promise<Auth> {
       const token = randomBytes(32).toString("base64url");
       const expiresAt = new Date(now().getTime() + SESSION_TTL_MS);
       await accounts.createSession({ tokenHash: hashOf(token), userId: admin.id, credential, expiresAt });
-      // Housekeeping only: failing to clear old sessions must not undo a sign-in that already succeeded.
+      // Housekeeping only: failing at it must not undo a sign-in that already succeeded. A device is
+      // forgotten when its cookie has expired, so the table does not grow for ever.
       await accounts.deleteSessionsExpiredBefore(now()).catch(error => console.error("Could not clear expired sessions:", error));
+      await accounts
+        .forgetDevicesRememberedBefore(new Date(now().getTime() - DEVICE_TTL_MS))
+        .catch(error => console.error("Could not forget old devices:", error));
 
       let deviceCookie: string | null = null;
       if (!known) {
         const device = randomBytes(32).toString("base64url");
-        await accounts.rememberDevice(hashOf(device), admin.id);
+        await accounts.rememberDevice(hashOf(device), admin.id, now());
         deviceCookie = `${DEVICE_COOKIE}=${device}; ${deviceAttributes}; Max-Age=${DEVICE_TTL_MS / 1000}`;
       }
       return { user: admin, cookie: `${SESSION_COOKIE}=${token}; ${attributes}; Max-Age=${SESSION_TTL_MS / 1000}`, deviceCookie };

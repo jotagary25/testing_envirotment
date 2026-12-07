@@ -37,6 +37,15 @@ export interface Guard {
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+/** The address the request was sent to; null when it cannot be read (a malformed Host header). */
+function addressOf(request: Request): URL | null {
+  try {
+    return new URL(request.url);
+  } catch {
+    return null;
+  }
+}
+
 export function createGuard(options: GuardOptions): Guard {
   const { auth, appUrl } = options;
   // Writing the log never fails what the user did, whatever log this guard was given.
@@ -53,7 +62,7 @@ export function createGuard(options: GuardOptions): Guard {
     if (SAFE_METHODS.has(request.method)) return;
     const origin = request.headers.get("origin");
     if (origin === null) return;
-    if (origin === new URL(request.url).origin || origin === appUrl?.origin) return;
+    if (origin === addressOf(request)?.origin || origin === appUrl?.origin) return;
     throw new HttpError(
       403,
       "This request did not come from the app's own page. If the app is behind a proxy, set APP_URL to the address you open it at.",
@@ -91,7 +100,9 @@ export function createGuard(options: GuardOptions): Guard {
   }
 
   async function notFound(request: Request): Promise<Response> {
-    const hidden = new URL(request.url).pathname.startsWith("/backstage/") && !(await auth.authenticate(request));
+    const path = addressOf(request)?.pathname ?? "";
+    const underBackstage = path === "/backstage" || path.startsWith("/backstage/");
+    const hidden = underBackstage && !(await auth.authenticate(request));
     return hidden
       ? Response.json({ error: "Sign in to continue." }, { status: 401 })
       : Response.json({ error: "Not found." }, { status: 404 });

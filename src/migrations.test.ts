@@ -78,6 +78,39 @@ describe("preparing a database", () => {
     }
   });
 
+  test.skipIf(!url)("a database from before browsers were remembered keeps its rows and gains one table", async () => {
+    const name = `before_devices_${crypto.randomUUID().replaceAll("-", "")}`;
+    const admin = new SQL(Object.assign(new URL(url!), { pathname: "/postgres" }).toString());
+    await admin.unsafe(`CREATE DATABASE "${name}"`);
+    const sql = new SQL(Object.assign(new URL(url!), { pathname: `/${name}` }).toString());
+    try {
+      await migrate(sql, ALL_MIGRATIONS.filter(migration => migration.id !== "platform_004_known_devices"));
+      const [user] = await sql`INSERT INTO users (username, role) VALUES ('gary', 'admin') RETURNING id`;
+      await sql`INSERT INTO sessions (token_hash, user_id, credential, expires_at) VALUES ('hash', ${user.id}, 'c', now() + interval '1 day')`;
+      await sql`INSERT INTO service_keys (service, name, sections, secret) VALUES ('soniox', 'Soniox', '[]'::jsonb, 'v1.a.b')`;
+      await sql`INSERT INTO activity_log (action) VALUES ('session.signed_in')`;
+      const snapshot = async () =>
+        JSON.stringify([
+          await sql`SELECT * FROM users`,
+          await sql`SELECT * FROM sessions`,
+          await sql`SELECT * FROM service_keys`,
+          await sql`SELECT * FROM activity_log`,
+          await sql`SELECT * FROM schema_migrations WHERE id <> 'platform_004_known_devices' ORDER BY id`,
+        ]);
+      const before = await snapshot();
+
+      await migrate(sql, ALL_MIGRATIONS);
+
+      expect(await snapshot()).toBe(before);
+      const [devices] = await sql`SELECT count(*)::int AS count FROM known_devices`;
+      expect(devices).toEqual({ count: 0 });
+    } finally {
+      await sql.close();
+      await admin.unsafe(`DROP DATABASE "${name}"`);
+      await admin.close();
+    }
+  });
+
   test.skipIf(!url)("several app instances starting together on an empty database all succeed", async () => {
     const name = `race_${crypto.randomUUID().replaceAll("-", "")}`;
     const admin = new SQL(Object.assign(new URL(url!), { pathname: "/postgres" }).toString());

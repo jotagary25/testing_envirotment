@@ -5,7 +5,7 @@ import type { AccountStore, NewSession, StoredSession, User } from "./accounts.t
 export class MemoryAccountStore implements AccountStore {
   readonly #users: User[] = [];
   readonly #sessions = new Map<string, NewSession>();
-  readonly #devices = new Set<string>();
+  readonly #devices = new Map<string, Date>();
 
   async ensureUser(username: string, role: User["role"]): Promise<User> {
     let user = this.#users.find(candidate => candidate.username === username);
@@ -42,8 +42,19 @@ export class MemoryAccountStore implements AccountStore {
     return removed;
   }
 
-  async rememberDevice(tokenHash: string, _userId: string): Promise<void> {
-    this.#devices.add(tokenHash);
+  async rememberDevice(tokenHash: string, _userId: string, at: Date): Promise<void> {
+    if (!this.#devices.has(tokenHash)) this.#devices.set(tokenHash, new Date(at));
+  }
+
+  async forgetDevicesRememberedBefore(instant: Date): Promise<number> {
+    let forgotten = 0;
+    for (const [tokenHash, at] of this.#devices) {
+      if (at < instant) {
+        this.#devices.delete(tokenHash);
+        forgotten += 1;
+      }
+    }
+    return forgotten;
   }
 
   async isKnownDevice(tokenHash: string): Promise<boolean> {
@@ -52,7 +63,7 @@ export class MemoryAccountStore implements AccountStore {
 
   /** Every stored device hash, for tests that check what is kept. */
   storedDeviceHashes(): string[] {
-    return [...this.#devices];
+    return [...this.#devices.keys()];
   }
 
   /** Every stored token hash, for tests that check what is kept. */

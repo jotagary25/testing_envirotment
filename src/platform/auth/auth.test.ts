@@ -238,6 +238,30 @@ describe("a browser that has signed in before", () => {
     expect(accounts.storedDeviceHashes()).toHaveLength(0);
   });
 
+  test("is forgotten a year after it was remembered, when its cookie has expired too", async () => {
+    const auth = await authWith();
+    const old = tokenOf((await auth.signIn(right, "10.0.0.1")).deviceCookie!);
+    expect(accounts.storedDeviceHashes()).toHaveLength(1);
+
+    now += 366 * DAY;
+    const { deviceCookie } = await auth.signIn(right, "10.0.0.2");
+
+    // Only the browser that just signed in is known now.
+    expect(accounts.storedDeviceHashes()).toHaveLength(1);
+    for (let attempt = 0; attempt < 3; attempt += 1) await rejection(auth.signIn(wrong, "10.0.0.1"));
+    expect((await rejection(auth.signIn(right, "10.0.0.1", old))).status).toBe(429);
+    expect((await auth.signIn(right, "10.0.0.1", tokenOf(deviceCookie!))).user.username).toBe("gary");
+  });
+
+  test("a failure to forget old devices does not stop a correct sign-in", async () => {
+    accounts.forgetDevicesRememberedBefore = async () => {
+      throw new Error("lock timeout");
+    };
+    const auth = await authWith();
+
+    expect((await auth.signIn(right, null)).user.username).toBe("gary");
+  });
+
   test("the device cookie is no session: it opens nothing by itself", async () => {
     const auth = await authWith();
     const { deviceCookie } = await auth.signIn(right, "10.0.0.1");

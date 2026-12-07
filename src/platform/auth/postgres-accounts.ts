@@ -57,10 +57,15 @@ export class PostgresAccountStore implements AccountStore {
     return removed.length;
   }
 
-  async rememberDevice(tokenHash: string, userId: string): Promise<void> {
+  async rememberDevice(tokenHash: string, userId: string, at: Date): Promise<void> {
     await this.#sql`
-      INSERT INTO known_devices (token_hash, user_id) VALUES (${tokenHash}, ${userId})
+      INSERT INTO known_devices (token_hash, user_id, created_at) VALUES (${tokenHash}, ${userId}, ${at})
       ON CONFLICT (token_hash) DO NOTHING`;
+  }
+
+  async forgetDevicesRememberedBefore(instant: Date): Promise<number> {
+    const forgotten = await this.#sql`DELETE FROM known_devices WHERE created_at < ${instant} RETURNING 1`;
+    return forgotten.length;
   }
 
   async isKnownDevice(tokenHash: string): Promise<boolean> {
