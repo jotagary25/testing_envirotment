@@ -1,0 +1,320 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { MemoryActivityLog } from "../activity/activity-log.ts";
+import { createAuth, SESSION_COOKIE } from "../auth/auth.ts";
+import { createGuard } from "../auth/guard.ts";
+import { MemoryAccountStore } from "../auth/memory-accounts.ts";
+import { createSignInLimiter } from "../auth/sign-in-limit.ts";
+import { createCipher } from "../keys/cipher.ts";
+import { MemoryKeyStore } from "../keys/memory-key-store.ts";
+import { createVault } from "../keys/vault.ts";
+import type { ServiceKeyView, SessionView } from "./contract.ts";
+import { createPlatformRoutes } from "./platform-routes.ts";
+import { HttpError, type SectionRoutes } from "./routes.ts";
+
+const PASSWORD = "correct horse battery";
+const SECRET = "0123456789abcdef0123456789abcdef0123456789ab";
+const KEY = "sk-live-4f9a1c7e2b8d4f9a1c7e2b8d";
+const TRANSCRIPTION = { id: "transcription", label: "Transcription" };
+
+let server: ReturnType<typeof Bun.serve>;
+let activity: MemoryActivityLog;
+let keyStore: MemoryKeyStore;
+
+/** A section's routes, to prove what the guard does for any section. */
+const notesRoutes: SectionRoutes = {
+  "/backstage/notes/:id": {
+    GET: async (request, context) => Response.json({ id: request.params.id, user: context.user.username }),
+    PUT: async (request, context) => {
+      await context.log("note_saved", { target: request.params.id as string, details: { words: 3 } });
+      return Response.json({ saved: true });
+    },
+    DELETE: async request => {
+      if (request.params.id === "missing") throw new HttpError(404, "Note not found.");
+      throw new Error("the disk caught fire at /var/lib/notes");
+    },
+  },
+};
+
+async function start(appUrl: URL | null = null) {
+  await server?.stop(true);
+  activity = new MemoryActivityLog();
+  keyStore = new MemoryKeyStore();
+  const auth = await createAuth({
+    accounts: new MemoryAccountStore(),
+    username: "gary",
+    password: PASSWORD,
+    secret: SECRET,
+    secureCookies: false,
+    limiter: createSignInLimiter({ maxFailures: 3 }),
+  });
+  const guard = createGuard({ auth, activity, appUrl });
+  const vault = await createVault({
+    store: keyStore,
+    cipher: await createCipher(SECRET),
+    services: [
+      { id: "assemblyai", name: "AssemblyAI", section: TRANSCRIPTION },
+      { id: "soniox", name: "Soniox", section: TRANSCRIPTION },
+    ],
+  });
+  server = Bun.serve({
+    port: 0,
+    routes: { ...createPlatformRoutes({ auth, guard, vault, activity }), ...guard.protect("notes", notesRoutes) },
+    fetch: () => Response.json({ error: "Not found." }, { status: 404 }),
+  });
+}
+
+beforeEach(() => start());
+afterAll(() => server?.stop(true));
+
+const call = (path: string, init?: RequestInit) => fetch(new URL(path, server.url), init);
+const json = (body: unknown, extra: RequestInit = {}): RequestInit => ({
+  ...extra,
+  method: extra.method ?? "POST",
+  headers: { "content-type": "application/json", ...(extra.headers as Record<string, string> | undefined) },
+  body: JSON.stringify(body),
+});
+const signIn = (password = PASSWORD, username = "gary") => call("/backstage/session", json({ username, password }));
+
+/** Signs in and returns the header that carries the session on later calls. */
+async function signedIn(): Promise<{ cookie: string }> {
+  const response = await signIn();
+  expect(response.status).toBe(200);
+  return { cookie: response.headers.get("set-cookie")!.split(";")[0]! };
+}
+
+const actions = async () => (await activity.recent(50)).map(entry => entry.action).reverse();
+
+describe("the session", () => {
+  test("nobody is signed in at first", async () => {
+    const response = await call("/backstage/session");
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "Sign in to continue." });
+  });
+
+  test("signing in answers who you are, sets the session cookie and is logged with the address", async () => {
+    const response = await signIn();
+
+    expect(response.status).toBe(200);
+    expect((await response.json()) as SessionView).toEqual({ username: "gary", role: "admin" });
+    const cookie = response.headers.get("set-cookie")!;
+    expect(cookie).toContain(`${SESSION_COOKIE}=`);
+    expect(cookie).toContain("HttpOnly");
+    const again = await call("/backstage/session", { headers: { cookie: cookie.split(";")[0]! } });
+    expect((await again.json()) as SessionView).toEqual({ username: "gary", role: "admin" });
+    const [entry] = await activity.recent(1);
+    expect(entry).toMatchObject({ action: "session.signed_in", user: { username: "gary" }, section: null });
+    expect(entry!.address).toMatch(/127\.0\.0\.1|::1/);
+  });
+
+  test("a wrong password is refused and logged, without the password or the text that was typed", async () => {
+    const response = await signIn("not-the-password-123", "gary-typo");
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "Wrong user or password." });
+    expect(response.headers.get("set-cookie")).toBeNull();
+    const [entry] = await activity.recent(1);
+    expect(entry).toMatchObject({ action: "session.sign_in_failed", user: null, details: { usernameMatched: false } });
+    expect(JSON.stringify(await activity.recent(50))).not.toContain("not-the-password-123");
+    expect(JSON.stringify(await activity.recent(50))).not.toContain("gary-typo");
+  });
+
+  test.each([
+    ["no body", { method: "POST" }],
+    ["text that is not JSON", { method: "POST", body: "gary" }],
+    ["a missing password", json({ username: "gary" })],
+    ["a password that is not text", json({ username: "gary", password: 12345678901234 })],
+    ["an oversized password", json({ username: "gary", password: "x".repeat(2_000) })],
+  ] as Array<[string, RequestInit]>)("a sign-in with %s is a bad request and counts as no attempt", async (_case, init) => {
+    const response = await call("/backstage/session", init);
+
+    expect(response.status).toBe(400);
+    expect(await actions()).toEqual([]);
+  });
+
+  test("after repeated failures further attempts must wait", async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) await signIn("wrong-password-000");
+
+    const response = await signIn();
+
+    expect(response.status).toBe(429);
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(((await response.json()) as { error: string }).error).toContain("Too many failed attempts");
+    // Held-back attempts are not logged one by one: the log cannot be flooded.
+    expect((await actions()).filter(action => action === "session.sign_in_failed")).toHaveLength(3);
+  });
+
+  test("signing out ends the session, clears the cookie and is logged", async () => {
+    const session = await signedIn();
+
+    const response = await call("/backstage/session", { method: "DELETE", headers: session });
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect((await call("/backstage/session", { headers: session })).status).toBe(401);
+    expect(await actions()).toEqual(["session.signed_in", "session.signed_out"]);
+  });
+
+  test("signing out when nobody is signed in is harmless and not logged", async () => {
+    const response = await call("/backstage/session", { method: "DELETE" });
+
+    expect(response.status).toBe(204);
+    expect(await actions()).toEqual([]);
+  });
+});
+
+describe("requests another site makes the browser send", () => {
+  test("a change coming from another origin is refused, even with a valid session", async () => {
+    const session = await signedIn();
+    const fromElsewhere = { ...session, origin: "https://evil.example" };
+
+    const save = await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: fromElsewhere }));
+    const signOut = await call("/backstage/session", { method: "DELETE", headers: fromElsewhere });
+    const attempt = await call("/backstage/session", json({ username: "gary", password: PASSWORD }, { headers: { origin: "https://evil.example" } }));
+
+    expect([save.status, signOut.status, attempt.status]).toEqual([403, 403, 403]);
+    expect(((await save.json()) as { error: string }).error).toContain("APP_URL");
+    expect((await call("/backstage/session", { headers: session })).status).toBe(200);
+    expect((await keyStore.list())[0]!.secret).toBeNull();
+  });
+
+  test("a change from the app's own origin is accepted", async () => {
+    const session = await signedIn();
+
+    const response = await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: { ...session, origin: server.url.origin } }));
+
+    expect(response.status).toBe(200);
+  });
+
+  test("behind a proxy the configured address of the app is accepted as its origin", async () => {
+    await start(new URL("https://lab.example.com"));
+    const session = await signedIn();
+
+    const fromPublicAddress = await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: { ...session, origin: "https://lab.example.com" } }));
+    const fromElsewhere = await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: { ...session, origin: "https://lab.example.com.evil.example" } }));
+
+    expect([fromPublicAddress.status, fromElsewhere.status]).toEqual([200, 403]);
+  });
+});
+
+describe("service keys", () => {
+  test("nothing about keys is answered without a session", async () => {
+    const responses = await Promise.all([
+      call("/backstage/keys"),
+      call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT" })),
+      call("/backstage/keys/assemblyai", { method: "DELETE" }),
+    ]);
+
+    expect(responses.map(response => response.status)).toEqual([401, 401, 401]);
+    expect((await keyStore.list())[0]!.secret).toBeNull();
+  });
+
+  test("the services are listed with whether they have a key", async () => {
+    const session = await signedIn();
+
+    const listed = (await (await call("/backstage/keys", { headers: session })).json()) as ServiceKeyView[];
+
+    expect(listed.map(view => [view.service, view.name, view.configured, view.preview])).toEqual([
+      ["assemblyai", "AssemblyAI", false, null],
+      ["soniox", "Soniox", false, null],
+    ]);
+    expect(listed[0]!.sections).toEqual([TRANSCRIPTION]);
+  });
+
+  test("a saved key comes back masked and the change is logged without the key", async () => {
+    const session = await signedIn();
+
+    const response = await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: session }));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(body)).toMatchObject({ service: "assemblyai", configured: true, preview: "sk-l…2b8d" });
+    expect(body).not.toContain(KEY);
+    expect(await (await call("/backstage/keys", { headers: session })).text()).not.toContain(KEY);
+    const [entry] = await activity.recent(1);
+    expect(entry).toMatchObject({ action: "keys.saved", target: "assemblyai", user: { username: "gary" }, section: null });
+    expect(JSON.stringify(await activity.recent(50))).not.toContain(KEY);
+    expect(JSON.stringify(await activity.recent(50))).not.toContain("2b8d");
+  });
+
+  test("a removed key leaves the service without one, and is logged", async () => {
+    const session = await signedIn();
+    await call("/backstage/keys/soniox", json({ key: KEY }, { method: "PUT", headers: session }));
+
+    const response = await call("/backstage/keys/soniox", { method: "DELETE", headers: session });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ service: "soniox", configured: false, preview: null });
+    expect((await actions()).at(-1)).toBe("keys.removed");
+  });
+
+  test.each([
+    ["a blank key", "assemblyai", json({ key: "   " }, { method: "PUT" }), 400],
+    ["a body without a key", "assemblyai", json({}, { method: "PUT" }), 400],
+    ["a key that is not text", "assemblyai", json({ key: 42 }, { method: "PUT" }), 400],
+    ["a service that does not exist", "openai", json({ key: KEY }, { method: "PUT" }), 404],
+  ] as Array<[string, string, RequestInit, number]>)("%s is refused and not logged as saved", async (_case, service, init, status) => {
+    const session = await signedIn();
+
+    const response = await call(`/backstage/keys/${service}`, { ...init, headers: { ...(init.headers as Record<string, string>), ...session } });
+
+    expect(response.status).toBe(status);
+    expect(typeof ((await response.json()) as { error: unknown }).error).toBe("string");
+    expect(await actions()).toEqual(["session.signed_in"]);
+  });
+
+  test("removing the key of a service that does not exist is not found", async () => {
+    const session = await signedIn();
+
+    expect((await call("/backstage/keys/openai", { method: "DELETE", headers: session })).status).toBe(404);
+  });
+});
+
+describe("a section's addresses", () => {
+  test("answer nothing without a session", async () => {
+    const responses = await Promise.all([
+      call("/backstage/notes/n-1"),
+      call("/backstage/notes/n-1", json({}, { method: "PUT" })),
+      call("/backstage/notes/n-1", { method: "DELETE" }),
+    ]);
+
+    expect(responses.map(response => response.status)).toEqual([401, 401, 401]);
+    expect(await actions()).toEqual([]);
+  });
+
+  test("receive the signed-in user", async () => {
+    const session = await signedIn();
+
+    const response = await call("/backstage/notes/n-1", { headers: session });
+
+    expect(await response.json()).toEqual({ id: "n-1", user: "gary" });
+  });
+
+  test("log what the user did under the section's name", async () => {
+    const session = await signedIn();
+
+    await call("/backstage/notes/n-1", json({}, { method: "PUT", headers: session }));
+
+    const [entry] = await activity.recent(1);
+    expect(entry).toMatchObject({
+      action: "notes.note_saved",
+      section: "notes",
+      target: "n-1",
+      details: { words: 3 },
+      user: { username: "gary" },
+    });
+    expect(entry!.address).toMatch(/127\.0\.0\.1|::1/);
+  });
+
+  test("answer their own errors as text and hide unexpected failures", async () => {
+    const session = await signedIn();
+
+    const notFound = await call("/backstage/notes/missing", { method: "DELETE", headers: session });
+    const failure = await call("/backstage/notes/n-1", { method: "DELETE", headers: session });
+
+    expect(notFound.status).toBe(404);
+    expect(await notFound.json()).toEqual({ error: "Note not found." });
+    expect(failure.status).toBe(500);
+    expect(await failure.text()).not.toContain("caught fire");
+  });
+});

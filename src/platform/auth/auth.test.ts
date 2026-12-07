@@ -1,0 +1,152 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { HttpError } from "../http/routes.ts";
+import { createAuth, SESSION_COOKIE, type Auth } from "./auth.ts";
+import { MemoryAccountStore } from "./memory-accounts.ts";
+import { createSignInLimiter } from "./sign-in-limit.ts";
+
+const PASSWORD = "correct horse battery";
+const SECRET = "0123456789abcdef0123456789abcdef0123456789ab";
+const DAY = 24 * 60 * 60 * 1000;
+
+let accounts: MemoryAccountStore;
+let now: number;
+
+function authWith(overrides: { password?: string; secureCookies?: boolean } = {}): Promise<Auth> {
+  return createAuth({
+    accounts,
+    username: "gary",
+    password: overrides.password ?? PASSWORD,
+    secret: SECRET,
+    secureCookies: overrides.secureCookies ?? false,
+    limiter: createSignInLimiter({ maxFailures: 3, now: () => now }),
+    now: () => new Date(now),
+  });
+}
+
+/** A request carrying the cookie a `Set-Cookie` header set. */
+function requestWith(setCookie: string): Request {
+  return new Request("http://lab.test/backstage/session", { headers: { cookie: setCookie.split(";")[0]! } });
+}
+
+const tokenOf = (setCookie: string) => setCookie.split(";")[0]!.split("=")[1]!;
+const attributesOf = (setCookie: string) => setCookie.split(";").slice(1).map(attribute => attribute.trim());
+
+async function rejection(attempt: Promise<unknown>): Promise<HttpError> {
+  const error = await attempt.catch(caught => caught);
+  expect(error).toBeInstanceOf(HttpError);
+  return error as HttpError;
+}
+
+beforeEach(() => {
+  accounts = new MemoryAccountStore();
+  now = Date.UTC(2026, 11, 7, 12);
+});
+
+describe("signing in", () => {
+  test("the admin user signs in with the configured password and is recognised by the cookie", async () => {
+    const auth = await authWith();
+
+    const { user, cookie } = await auth.signIn({ username: "gary", password: PASSWORD }, "10.0.0.1");
+
+    expect(user).toMatchObject({ username: "gary", role: "admin" });
+    expect(cookie.startsWith(`${SESSION_COOKIE}=`)).toBe(true);
+    expect(attributesOf(cookie)).toEqual(["Path=/", "HttpOnly", "SameSite=Strict", `Max-Age=${14 * 24 * 60 * 60}`]);
+    expect(await auth.authenticate(requestWith(cookie))).toEqual(user);
+  });
+
+  test("the cookie is only sent over HTTPS when the app is published on HTTPS", async () => {
+    const auth = await authWith({ secureCookies: true });
+
+    const { cookie } = await auth.signIn({ username: "gary", password: PASSWORD }, null);
+
+    expect(attributesOf(cookie)).toContain("Secure");
+  });
+
+  test("the session token is not what is stored: only a hash of it is", async () => {
+    const auth = await authWith();
+
+    const { cookie } = await auth.signIn({ username: "gary", password: PASSWORD }, null);
+
+    expect(tokenOf(cookie).length).toBeGreaterThanOrEqual(43);
+    expect(accounts.storedTokenHashes()).toHaveLength(1);
+    expect(accounts.storedTokenHashes()[0]).not.toBe(tokenOf(cookie));
+  });
+
+  test.each([
+    ["a wrong password", { username: "gary", password: "correct horse batterx" }],
+    ["a wrong user", { username: "root", password: PASSWORD }],
+    ["a blank password", { username: "gary", password: "" }],
+  ])("%s is refused with the same answer and opens no session", async (_case, credentials) => {
+    const auth = await authWith();
+
+    const error = await rejection(auth.signIn(credentials, "10.0.0.1"));
+
+    expect(error.status).toBe(401);
+    expect(error.message).toBe("Wrong user or password.");
+    expect(accounts.storedTokenHashes()).toHaveLength(0);
+  });
+
+  test("after too many failures the address must wait, even with the right password", async () => {
+    const auth = await authWith();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await rejection(auth.signIn({ username: "gary", password: "wrong-password" }, "10.0.0.1"));
+    }
+
+    const error = await rejection(auth.signIn({ username: "gary", password: PASSWORD }, "10.0.0.1"));
+
+    expect(error.status).toBe(429);
+    expect(error.headers["retry-after"]).toBe(String(15 * 60));
+    expect(error.message).toContain("15 minutes");
+    expect(accounts.storedTokenHashes()).toHaveLength(0);
+    // Another address is not held back.
+    expect((await auth.signIn({ username: "gary", password: PASSWORD }, "10.0.0.2")).user.username).toBe("gary");
+  });
+});
+
+describe("recognising a session", () => {
+  test("a request without the cookie, or with one nobody issued, is nobody", async () => {
+    const auth = await authWith();
+    await auth.signIn({ username: "gary", password: PASSWORD }, null);
+
+    expect(await auth.authenticate(new Request("http://lab.test/"))).toBeNull();
+    expect(await auth.authenticate(requestWith(`${SESSION_COOKIE}=not-a-real-token`))).toBeNull();
+    expect(await auth.authenticate(requestWith(`other=1; ${SESSION_COOKIE}=`))).toBeNull();
+  });
+
+  test("a session ends 14 days after it was opened", async () => {
+    const auth = await authWith();
+    const { cookie } = await auth.signIn({ username: "gary", password: PASSWORD }, null);
+
+    now += 14 * DAY - 1_000;
+    expect(await auth.authenticate(requestWith(cookie))).not.toBeNull();
+    now += 2_000;
+    expect(await auth.authenticate(requestWith(cookie))).toBeNull();
+  });
+
+  test("changing the configured password ends the sessions opened with the old one", async () => {
+    const { cookie } = await (await authWith()).signIn({ username: "gary", password: PASSWORD }, null);
+
+    const afterChange = await authWith({ password: "a brand new passphrase" });
+
+    expect(await afterChange.authenticate(requestWith(cookie))).toBeNull();
+  });
+
+  test("signing out ends the session and clears the cookie", async () => {
+    const auth = await authWith();
+    const { cookie, user } = await auth.signIn({ username: "gary", password: PASSWORD }, null);
+
+    const signedOut = await auth.signOut(requestWith(cookie));
+
+    expect(signedOut.user).toEqual(user);
+    expect(signedOut.cookie.startsWith(`${SESSION_COOKIE}=;`)).toBe(true);
+    expect(attributesOf(signedOut.cookie)).toContain("Max-Age=0");
+    expect(await auth.authenticate(requestWith(cookie))).toBeNull();
+    expect(accounts.storedTokenHashes()).toHaveLength(0);
+  });
+
+  test("signing out without a session is harmless", async () => {
+    const auth = await authWith();
+
+    expect((await auth.signOut(new Request("http://lab.test/"))).user).toBeNull();
+  });
+});

@@ -1,0 +1,121 @@
+/** The addresses described in `contract.ts`: the session and the service keys. */
+
+import type { ActivityLog } from "../activity/activity-log.ts";
+import type { Auth, Credentials } from "../auth/auth.ts";
+import type { Guard } from "../auth/guard.ts";
+import { InvalidKeyError, UnknownServiceError, type Vault } from "../keys/vault.ts";
+import type { SessionView } from "./contract.ts";
+import { HttpError, answering, clientAddress, type ServerRoutes } from "./routes.ts";
+
+export interface PlatformDependencies {
+  auth: Auth;
+  guard: Guard;
+  vault: Vault;
+  activity: ActivityLog;
+}
+
+/** Longer than any real user name or password; anything beyond is not a sign-in attempt. */
+const MAX_CREDENTIAL_LENGTH = 256;
+
+const isText = (value: unknown): value is string => typeof value === "string";
+
+async function credentialsFrom(request: Request): Promise<Credentials> {
+  const body = (await request.json().catch(() => null)) as { username?: unknown; password?: unknown } | null;
+  const username = body?.username;
+  const password = body?.password;
+  if (!isText(username) || !isText(password) || username.length > MAX_CREDENTIAL_LENGTH || password.length > MAX_CREDENTIAL_LENGTH) {
+    throw new HttpError(400, 'Send { "username": "<user>", "password": "<password>" }.');
+  }
+  return { username, password };
+}
+
+/** Maps what the vault refuses to the answer the page shows. */
+async function answeringVault<Result>(action: () => Promise<Result>): Promise<Result> {
+  try {
+    return await action();
+  } catch (error) {
+    if (error instanceof UnknownServiceError) throw new HttpError(404, error.message);
+    if (error instanceof InvalidKeyError) throw new HttpError(400, error.message);
+    throw error;
+  }
+}
+
+export function createPlatformRoutes(dependencies: PlatformDependencies): ServerRoutes {
+  const { auth, guard, vault, activity } = dependencies;
+  const viewOf = (user: SessionView): SessionView => ({ username: user.username, role: user.role });
+
+  const session: ServerRoutes = {
+    "/backstage/session": {
+      GET: answering(async request => {
+        const user = await auth.authenticate(request);
+        if (!user) throw new HttpError(401, "Sign in to continue.");
+        return Response.json(viewOf(user));
+      }),
+
+      POST: answering(async (request, server) => {
+        guard.assertSameOrigin(request);
+        const credentials = await credentialsFrom(request);
+        const address = clientAddress(request, server);
+        try {
+          const { user, cookie } = await auth.signIn(credentials, address);
+          await activity.record({ user, action: "session.signed_in", section: null, target: null, details: {}, address });
+          return Response.json(viewOf(user), { headers: { "set-cookie": cookie } });
+        } catch (error) {
+          // Only a refused attempt is logged; what was typed is not, since a password is sometimes typed as the user.
+          if (error instanceof HttpError && error.status === 401) {
+            await activity.record({
+              user: null,
+              action: "session.sign_in_failed",
+              section: null,
+              target: null,
+              details: { usernameMatched: credentials.username === auth.username },
+              address,
+            });
+          }
+          throw error;
+        }
+      }),
+
+      DELETE: answering(async (request, server) => {
+        guard.assertSameOrigin(request);
+        const { user, cookie } = await auth.signOut(request);
+        if (user) {
+          await activity.record({
+            user,
+            action: "session.signed_out",
+            section: null,
+            target: null,
+            details: {},
+            address: clientAddress(request, server),
+          });
+        }
+        return new Response(null, { status: 204, headers: { "set-cookie": cookie } });
+      }),
+    },
+  };
+
+  const keys = guard.protect(null, {
+    "/backstage/keys": {
+      GET: async () => Response.json(await vault.list()),
+    },
+    "/backstage/keys/:service": {
+      PUT: async (request, context) => {
+        const service = request.params.service as string;
+        const body = (await request.json().catch(() => null)) as { key?: unknown } | null;
+        if (!isText(body?.key)) throw new HttpError(400, 'Send { "key": "<the key>" }.');
+        const key = body.key;
+        const view = await answeringVault(() => vault.save(service, key, context.user.username));
+        await context.log("keys.saved", { target: service });
+        return Response.json(view);
+      },
+      DELETE: async (request, context) => {
+        const service = request.params.service as string;
+        const view = await answeringVault(() => vault.remove(service, context.user.username));
+        await context.log("keys.removed", { target: service });
+        return Response.json(view);
+      },
+    },
+  });
+
+  return { ...session, ...keys };
+}
