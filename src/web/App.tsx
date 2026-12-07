@@ -1,57 +1,87 @@
-import type { ApiClient } from "../sections/transcription/web/api/client.ts";
-import { RecordingDetailContainer } from "../sections/transcription/web/containers/RecordingDetailContainer.tsx";
-import { RecordingsListContainer } from "../sections/transcription/web/containers/RecordingsListContainer.tsx";
-import { UploadContainer } from "../sections/transcription/web/containers/UploadContainer.tsx";
-import type { Scheduler } from "../sections/transcription/web/containers/usePolledResource.ts";
-import { HOME_HREF, navigate, recordingHref, useHashRoute } from "./hash-route.ts";
-import type { ReadDuration } from "../sections/transcription/web/media-duration.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { SessionView } from "../platform/http/contract.ts";
+import { browserFetch, errorMessage, watchForSessionEnd, type Fetch } from "./api/http.ts";
+import { createPlatformClient } from "./api/platform-client.ts";
+import { ErrorMessage } from "./components/atoms/ErrorMessage.tsx";
+import { FrameContainer } from "./containers/FrameContainer.tsx";
+import { SignInContainer } from "./containers/SignInContainer.tsx";
+import type { Section } from "./section.ts";
+import { SECTIONS } from "./sections.tsx";
+import { browserStorage, type FlagStorage } from "./stored-flag.ts";
 
 interface AppProps {
-  api: ApiClient;
-  /** Defaults to the browser's media decoder. */
-  readDuration?: ReadDuration;
-  /** Defaults to a real 3 second interval. */
-  schedule?: Scheduler;
+  /** Defaults to the browser's `fetch`. */
+  fetchFrom?: Fetch;
+  sections?: readonly [Section, ...Section[]];
+  /** Defaults to the browser's storage. */
+  storage?: FlagStorage | null;
 }
 
-/** The page frame and the choice of screen: home (`#/`) or one recording (`#/recordings/<id>`). */
-export function App({ api, readDuration, schedule }: AppProps) {
-  const route = useHashRoute();
+type SessionState =
+  | { status: "checking" }
+  | { status: "signed-out" }
+  | { status: "signed-in"; session: SessionView }
+  | { status: "unknown"; error: string };
 
-  return (
-    <div className="page">
-      <header className="page__header">
-        <h1>
-          <a href={HOME_HREF}>Transcriptor</a>
-        </h1>
-        <p className="hint">Meeting recordings turned into transcripts with named speakers.</p>
-      </header>
+/**
+ * The session gate: nothing but the sign-in screen exists until the server
+ * says who is signed in, and the page returns to it as soon as any call, from
+ * any screen, answers that the session has ended.
+ */
+export function App({ fetchFrom = browserFetch, sections = SECTIONS, storage = browserStorage() }: AppProps) {
+  const [state, setState] = useState<SessionState>({ status: "checking" });
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
-      <main className="stack stack--loose">
-        {route.screen === "recording" ? (
-          <>
-            <nav>
-              <a href={HOME_HREF}>← All recordings</a>
-            </nav>
-            <RecordingDetailContainer key={route.recordingId} api={api} recordingId={route.recordingId} schedule={schedule} />
-          </>
-        ) : (
-          <>
-            <section className="stack" aria-labelledby="upload-heading">
-              <h2 id="upload-heading">New transcription</h2>
-              <UploadContainer
-                api={api}
-                readDuration={readDuration}
-                onRecordingCreated={recordingId => navigate(recordingHref(recordingId))}
-              />
-            </section>
-            <section className="stack" aria-labelledby="recordings-heading">
-              <h2 id="recordings-heading">Recordings</h2>
-              <RecordingsListContainer api={api} schedule={schedule} />
-            </section>
-          </>
-        )}
-      </main>
-    </div>
-  );
+  const leave = useCallback(() => {
+    setState({ status: "signed-out" });
+    setSignOutError(null);
+  }, []);
+
+  const watchedFetch = useMemo(() => watchForSessionEnd(fetchFrom, leave), [fetchFrom, leave]);
+  const api = useMemo(() => createPlatformClient(watchedFetch), [watchedFetch]);
+
+  useEffect(() => {
+    let current = true;
+    api.currentSession().then(
+      session => current && setState(session ? { status: "signed-in", session } : { status: "signed-out" }),
+      failure => current && setState({ status: "unknown", error: errorMessage(failure) }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [api]);
+
+  async function signOut() {
+    setSignOutError(null);
+    try {
+      await api.signOut();
+      leave();
+    } catch (failure) {
+      setSignOutError(errorMessage(failure));
+    }
+  }
+
+  switch (state.status) {
+    case "checking":
+      return null;
+    case "unknown":
+      return (
+        <main className="sign-in">
+          <ErrorMessage>{state.error}</ErrorMessage>
+        </main>
+      );
+    case "signed-out":
+      return <SignInContainer api={api} onSignedIn={session => setState({ status: "signed-in", session })} />;
+    case "signed-in":
+      return (
+        <FrameContainer
+          sections={sections}
+          session={state.session}
+          fetchFrom={watchedFetch}
+          storage={storage}
+          signOutError={signOutError}
+          onSignOut={() => void signOut()}
+        />
+      );
+  }
 }

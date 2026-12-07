@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EngineOption } from "../../http/contract.ts";
-import { errorMessage, type ApiClient, type NewRecording } from "../api/client.ts";
+import { errorMessage } from "../../../../web/api/http.ts";
+import type { ApiClient, NewRecording } from "../api/client.ts";
 import { ErrorMessage } from "../../../../web/components/atoms/ErrorMessage.tsx";
 import { UploadForm, type RecordingDuration } from "../components/organisms/UploadForm.tsx";
 import { readMediaDuration, type ReadDuration } from "../media-duration.ts";

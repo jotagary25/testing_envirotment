@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { RecordingDetail, SpeakerView } from "../../http/contract.ts";
-import { errorMessage, type ApiClient } from "../api/client.ts";
+import { errorMessage } from "../../../../web/api/http.ts";
+import type { ApiClient } from "../api/client.ts";
 import { ErrorMessage } from "../../../../web/components/atoms/ErrorMessage.tsx";
 import { Player, type PlaybackProblem } from "../components/organisms/Player.tsx";
 import { RecordingOverview } from "../components/organisms/RecordingOverview.tsx";

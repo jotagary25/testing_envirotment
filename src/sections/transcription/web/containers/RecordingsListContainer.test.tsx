@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import type { RecordingSummary } from "../../http/contract.ts";
 import { createApiClient } from "../api/client.ts";
-import { fakeServer, manualScheduler, minutes, summary } from "../test/fakes.ts";
+import { fakeServer } from "../../../../web/test/fakes.ts";
+import { manualScheduler, minutes, summary } from "../test/fakes.ts";
 import { RecordingsListContainer } from "./RecordingsListContainer.tsx";
 
 function renderList(initial: RecordingSummary[]) {
@@ -22,7 +23,9 @@ test("lists every recording with its engine, status, duration and a link to its 
   ]);
 
   const standup = await rowOf("standup.mp4");
-  expect(within(standup).getByRole("link", { name: "standup.mp4" }).getAttribute("href")).toBe("#/recordings/rec-1");
+  expect(within(standup).getByRole("link", { name: "standup.mp4" }).getAttribute("href")).toBe(
+    "#/transcription/recordings/rec-1",
+  );
   expect(within(standup).getByText("assemblyai")).toBeDefined();
   expect(within(standup).getByText("Completed")).toBeDefined();
   expect(within(standup).getByText("47 min")).toBeDefined();

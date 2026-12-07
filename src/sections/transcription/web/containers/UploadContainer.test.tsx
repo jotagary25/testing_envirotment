@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { EngineOption } from "../../http/contract.ts";
 import { createApiClient } from "../api/client.ts";
 import type { ReadDuration } from "../media-duration.ts";
-import { assemblyai, engine, fakeServer, gemini, minutes, soniox, summary } from "../test/fakes.ts";
+import { fakeServer } from "../../../../web/test/fakes.ts";
+import { assemblyai, engine, gemini, minutes, soniox, summary } from "../test/fakes.ts";
 import { UploadContainer } from "./UploadContainer.tsx";
 
 const recording = new File(["media"], "standup.mp4", { type: "video/mp4" });
@@ -53,6 +54,16 @@ describe("choosing an engine", () => {
 
     expect(radio.disabled).toBe(true);
     expect(radio.closest("label")?.textContent).toContain("API key missing");
+  });
+
+  test("an engine without its API key points to the service keys in Settings; a configured one does not", async () => {
+    renderUpload({ engines: [assemblyai, engine({ ...soniox, configured: false })] });
+
+    const unconfigured = (await engineRadio(/Soniox/)).closest("label")!;
+    const link = within(unconfigured).getByRole("link", { name: "Add it in Settings → Service keys" });
+
+    expect(link.getAttribute("href")).toBe("#/settings/keys");
+    expect(within((await engineRadio(/AssemblyAI/)).closest("label")!).queryByRole("link")).toBeNull();
   });
 
   test("AssemblyAI is selected by default when it is configured", async () => {

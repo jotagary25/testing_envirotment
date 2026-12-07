@@ -1,53 +1,12 @@
 /**
- * Test doubles for the things the UI reaches outside itself for: the HTTP
- * server, the polling clock, the browser's media decoder and its text tracks.
+ * Test doubles for the things the Transcription section reaches outside itself
+ * for, besides the server (`src/web/test/fakes.ts`): the polling clock and the
+ * browser's text tracks. Also the section's sample data.
  */
 
 import type { EngineOption, RecordingDetail, RecordingSummary } from "../../http/contract.ts";
-import type { Fetch } from "../api/client.ts";
 import type { Scheduler } from "../containers/usePolledResource.ts";
 import type { ReadTextTrack, SubtitleTrack } from "../text-track.ts";
-
-export interface RecordedRequest {
-  method: string;
-  url: string;
-  headers: HeadersInit | undefined;
-  body: BodyInit | null | undefined;
-}
-
-interface FakeAnswer {
-  status?: number;
-  body: unknown;
-}
-
-type Route = FakeAnswer | (() => FakeAnswer);
-
-/**
- * A `fetch` that answers from a table keyed by "METHOD /path" and records
- * every request, so a test can assert exactly what the UI sent.
- */
-export function fakeServer(routes: Record<string, Route>) {
-  const requests: RecordedRequest[] = [];
-
-  const fetch: Fetch = async (url, init) => {
-    const method = init?.method ?? "GET";
-    requests.push({ method, url, headers: init?.headers, body: init?.body });
-    const route = routes[`${method} ${url}`];
-    if (!route) throw new Error(`Unexpected request: ${method} ${url}`);
-    const answer = typeof route === "function" ? route() : route;
-    return new Response(JSON.stringify(answer.body), {
-      status: answer.status ?? 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  };
-
-  return {
-    fetch,
-    requests,
-    /** The requests sent to one route, in order. */
-    sent: (key: string) => requests.filter(request => `${request.method} ${request.url}` === key),
-  };
-}
 
 /**
  * A polling clock the test advances by hand. `running()` lists the interval

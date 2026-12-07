@@ -1,30 +1,9 @@
-/** The two screens of the app, addressed by the URL hash: `#/` and `#/recordings/<id>`. */
+/** The address of the current screen is the URL hash, e.g. `#/transcription/recordings/<id>`. */
 
 import { useEffect, useState } from "react";
 
-export type Route = { screen: "home" } | { screen: "recording"; recordingId: string };
-
-const RECORDING_PATH = /^#\/recordings\/([^/]+)$/;
-
-/** Anything that is not a recording's address, a malformed one included, is the home screen. */
-export function parseRoute(hash: string): Route {
-  const encodedId = RECORDING_PATH.exec(hash)?.[1];
-  if (!encodedId) return { screen: "home" };
-  try {
-    return { screen: "recording", recordingId: decodeURIComponent(encodedId) };
-  } catch {
-    return { screen: "home" };
-  }
-}
-
-export const HOME_HREF = "#/";
-
-export function recordingHref(recordingId: string): string {
-  return `#/recordings/${encodeURIComponent(recordingId)}`;
-}
-
-/** The current route, kept in step with the address bar. */
-export function useHashRoute(): Route {
+/** The current hash, kept in step with the address bar. */
+export function useHash(): string {
   const [hash, setHash] = useState(() => window.location.hash);
 
   useEffect(() => {
@@ -33,9 +12,19 @@ export function useHashRoute(): Route {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  return parseRoute(hash);
+  return hash;
 }
 
 export function navigate(href: string): void {
   window.location.hash = href;
+}
+
+/**
+ * Puts another address in place of the current one, so that "back" does not
+ * return to an address that leads nowhere. The browser announces no change
+ * when an entry is replaced, so the page is told here.
+ */
+export function replaceAddress(href: string): void {
+  window.history.replaceState(null, "", href);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
 }

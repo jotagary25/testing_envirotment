@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { RecordingDetail } from "../../http/contract.ts";
 import { createApiClient } from "../api/client.ts";
-import { detail, fakeServer, fakeTextTracks, manualScheduler } from "../test/fakes.ts";
+import { fakeServer } from "../../../../web/test/fakes.ts";
+import { detail, fakeTextTracks, manualScheduler } from "../test/fakes.ts";
 import { RecordingDetailContainer } from "./RecordingDetailContainer.tsx";
 
 type Answer = { status?: number; body: unknown };

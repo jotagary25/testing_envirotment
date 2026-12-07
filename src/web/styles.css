@@ -9,6 +9,7 @@
   --muted: #5d6470;
   --accent: #2f5d8a;
   --accent-text: #ffffff;
+  --accent-surface: #e4ecf4;
   --danger: #a12c2c;
   --danger-surface: #fbeaea;
   --ok: #2c6b45;
@@ -18,6 +19,9 @@
 
   --radius: 8px;
   --gap: 1rem;
+  --sidebar-width: 14rem;
+  --rail-width: 3.5rem;
+  --overlay-shadow: 0 0 1.5rem rgb(0 0 0 / 0.25);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -29,6 +33,7 @@
     --muted: #a0a7b3;
     --accent: #8ab4e0;
     --accent-text: #10202f;
+    --accent-surface: #24303d;
     --danger: #f0a3a3;
     --danger-surface: #3a2022;
     --ok: #9bd3ae;
@@ -79,26 +84,167 @@ a {
   color: var(--accent);
 }
 
-h1 a {
-  color: inherit;
-  text-decoration: none;
-}
-
 :focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
 }
 
-/* Layout */
-.page {
-  max-width: 60rem;
-  margin: 0 auto;
-  padding: 2rem 1rem 4rem;
+/* Layout: the sidebar on the left, the chosen section beside it */
+.frame {
+  display: flex;
+  align-items: flex-start;
+  min-height: 100vh;
 }
 
-.page__header {
-  margin-bottom: 2rem;
+.frame__content {
+  flex: 1;
+  min-width: 0;
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 4rem;
+}
+
+.frame__content > .error {
+  margin-bottom: var(--gap);
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  width: var(--sidebar-width);
+  height: 100vh;
+  padding: 0.75rem;
+  overflow-y: auto;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+}
+
+.sidebar__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.sidebar__brand {
+  padding-left: 0.5rem;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.sidebar__toggle {
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  font: inherit;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sidebar__body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--gap);
+  min-height: 0;
+}
+
+.sidebar__entries {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.sidebar__entry {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sidebar__entry:hover,
+.sidebar__entry[aria-current="page"] {
+  background: var(--accent-surface);
+}
+
+.sidebar__entry[aria-current="page"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar__marker {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.sidebar__account {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.sidebar__username {
+  padding: 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+/* Collapsed: a rail of markers. The names stay in the page for screen readers. */
+.sidebar--collapsed {
+  width: var(--rail-width);
+  padding: 0.75rem 0.5rem;
+  align-items: center;
+}
+
+.sidebar--collapsed .sidebar__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.sidebar--collapsed .sidebar__entry {
+  justify-content: center;
+  padding: 0.35rem 0;
+}
+
+.sign-in {
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: 15vh 1rem 4rem;
 }
 
 .stack {
@@ -155,7 +301,9 @@ legend {
 }
 
 input[type="text"],
-input[type="file"] {
+input[type="password"],
+input[type="file"],
+select {
   font: inherit;
   color: inherit;
   background: var(--page);
@@ -203,7 +351,8 @@ a.button {
   text-decoration: none;
 }
 
-/* A toggle that is off reads as an outline; the same colours work in light and dark. */
+/* A quiet button, or a toggle that is off, reads as an outline; the same colours work in light and dark. */
+.button--quiet,
 .button[aria-pressed="false"] {
   background: transparent;
   color: var(--accent);
@@ -399,7 +548,111 @@ td:first-child {
   font-size: 0.85em;
 }
 
+/* Service keys */
+.key-filter {
+  max-width: 16rem;
+}
+
+.key-rows {
+  list-style: none;
+  padding: 0.25rem 1.25rem;
+}
+
+.key-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.key-row:last-child {
+  border-bottom: 0;
+}
+
+.key-row__heading,
+.key-row__form,
+.key-row__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.key-row__heading {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.key-row__form {
+  align-items: flex-end;
+}
+
+.key-row__form .field {
+  flex: 1 1 14rem;
+}
+
+.key-row__confirm {
+  align-items: center;
+}
+
+.key-row__summary {
+  overflow-wrap: anywhere;
+}
+
+.key-row__name {
+  font-weight: 600;
+}
+
+.key-row__preview {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.key-row__unreadable {
+  color: var(--danger);
+}
+
+.tags {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.tag {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.05rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
 @media (max-width: 40rem) {
+  /* The rail keeps its place in the row; the expanded sidebar opens over the content instead of squeezing it. */
+  .frame {
+    padding-left: var(--rail-width);
+  }
+
+  .frame__content {
+    padding: 1.25rem 1rem 3rem;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    width: min(var(--sidebar-width), 85vw);
+    box-shadow: var(--overlay-shadow);
+  }
+
+  .sidebar--collapsed {
+    width: var(--rail-width);
+    box-shadow: none;
+  }
+
   .field-row {
     grid-template-columns: 1fr;
   }

@@ -1,6 +1,6 @@
 import type { RecordingSummary } from "../../../http/contract.ts";
 import { formatDateTime, formatDuration } from "../../format.ts";
-import { recordingHref } from "../../../../../web/hash-route.ts";
+import { recordingHref } from "../../addresses.ts";
 import { StatusBadge } from "../atoms/StatusBadge.tsx";
 
 export function RecordingsList({ recordings }: { recordings: readonly RecordingSummary[] }) {

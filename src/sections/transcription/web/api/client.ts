@@ -1,10 +1,11 @@
 /**
- * The only module that talks to the server. Every call maps to one endpoint
- * of `src/http/contract.ts` and rejects with the server's own error text.
+ * The only module of the Transcription section that talks to the server. Every
+ * call maps to one endpoint of `../../http/contract.ts` and rejects with the
+ * server's own error text.
  */
 
+import { browserFetch, requestJson, type Fetch } from "../../../../web/api/http.ts";
 import type {
-  ApiError,
   EngineId,
   EngineOption,
   RecordingDetail,
@@ -12,8 +13,6 @@ import type {
   RenameSpeakersRequest,
   SpeakerView,
 } from "../../http/contract.ts";
-
-export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface NewRecording {
   file: File;
@@ -45,15 +44,8 @@ export interface ApiClient {
   subtitlesUrl(id: string, speakers: readonly SpeakerView[]): string;
 }
 
-export function createApiClient(fetchFrom: Fetch = (url, init) => fetch(url, init)): ApiClient {
-  async function request<Answer>(url: string, init?: RequestInit): Promise<Answer> {
-    const response = await fetchFrom(url, init);
-    const body: unknown = await response.json().catch(() => null);
-    if (!response.ok) {
-      throw new Error(isApiError(body) ? body.error : `The server answered ${response.status}.`);
-    }
-    return body as Answer;
-  }
+export function createApiClient(fetchFrom: Fetch = browserFetch): ApiClient {
+  const request = <Answer>(url: string, init?: RequestInit) => requestJson<Answer>(fetchFrom, url, init);
 
   const recordingUrl = (id: string) => `/backstage/transcription/recordings/${encodeURIComponent(id)}`;
 
@@ -113,13 +105,4 @@ function namesVersion(speakers: readonly SpeakerView[]): string {
     hash = Math.imul(hash ^ names.charCodeAt(index), 0x01000193);
   }
   return (hash >>> 0).toString(16);
-}
-
-function isApiError(body: unknown): body is ApiError {
-  return typeof body === "object" && body !== null && typeof (body as ApiError).error === "string";
-}
-
-/** The text to show the user for anything a request rejected with. */
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

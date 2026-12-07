@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage } from "../api/client.ts";
+import { errorMessage } from "../../../../web/api/http.ts";
 
 export const POLL_INTERVAL_MS = 3000;
 

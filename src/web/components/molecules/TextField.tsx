@@ -7,10 +7,12 @@ interface TextFieldProps {
   hint?: string | undefined;
   placeholder?: string;
   disabled?: boolean;
+  /** What the browser may fill in by itself, e.g. "username". */
+  autoComplete?: string;
 }
 
 /** A labelled text input with an optional hint underneath. */
-export function TextField({ label, value, onChange, hint, placeholder, disabled = false }: TextFieldProps) {
+export function TextField({ label, value, onChange, hint, placeholder, disabled = false, autoComplete }: TextFieldProps) {
   const id = useId();
   const hintId = `${id}-hint`;
   return (
@@ -22,6 +24,7 @@ export function TextField({ label, value, onChange, hint, placeholder, disabled 
         value={value}
         placeholder={placeholder}
         disabled={disabled}
+        autoComplete={autoComplete}
         aria-describedby={hint ? hintId : undefined}
         onChange={event => onChange(event.target.value)}
       />
