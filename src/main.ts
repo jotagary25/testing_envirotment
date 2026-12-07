@@ -3,11 +3,11 @@
 import { SQL } from "bun";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { extractAudio, probeDurationMs } from "./audio/ffmpeg.ts";
-import { createEngineRegistry } from "./engines/registry.ts";
-import { createApiRoutes } from "./http/api.ts";
-import { PostgresRecordingStore, migrate } from "./storage/postgres.ts";
-import { processRecording } from "./transcription/process-recording.ts";
+import { extractAudio, probeDurationMs } from "./sections/transcription/audio/ffmpeg.ts";
+import { createEngineRegistry } from "./sections/transcription/engines/registry.ts";
+import { createApiRoutes } from "./sections/transcription/http/api.ts";
+import { PostgresRecordingStore, migrate } from "./sections/transcription/storage/postgres.ts";
+import { processRecording } from "./sections/transcription/domain/process-recording.ts";
 import index from "./web/index.html";
 
 const databaseUrl = process.env.DATABASE_URL;

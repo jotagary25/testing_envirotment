@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "./App.tsx";
-import { createApiClient } from "./api/client.ts";
-import { assemblyai, detail, fakeServer, manualScheduler, summary } from "./test/fakes.ts";
+import { createApiClient } from "../sections/transcription/web/api/client.ts";
+import { assemblyai, detail, fakeServer, manualScheduler, summary } from "../sections/transcription/web/test/fakes.ts";
 
 function renderApp() {
   const server = fakeServer({
-    "GET /api/engines": { body: [assemblyai] },
-    "GET /api/recordings": { body: [summary({ id: "rec-1" })] },
-    "POST /api/recordings": { status: 201, body: summary({ id: "rec-9", filename: "retro.mp3", status: "queued" }) },
-    "GET /api/recordings/rec-1": { body: detail() },
-    "GET /api/recordings/rec-9": {
+    "GET /backstage/transcription/engines": { body: [assemblyai] },
+    "GET /backstage/transcription/recordings": { body: [summary({ id: "rec-1" })] },
+    "POST /backstage/transcription/recordings": { status: 201, body: summary({ id: "rec-9", filename: "retro.mp3", status: "queued" }) },
+    "GET /backstage/transcription/recordings/rec-1": { body: detail() },
+    "GET /backstage/transcription/recordings/rec-9": {
       body: detail({ id: "rec-9", filename: "retro.mp3", status: "queued", speakers: [], utterances: [] }),
     },
   });

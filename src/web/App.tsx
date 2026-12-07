@@ -1,10 +1,10 @@
-import type { ApiClient } from "./api/client.ts";
-import { RecordingDetailContainer } from "./containers/RecordingDetailContainer.tsx";
-import { RecordingsListContainer } from "./containers/RecordingsListContainer.tsx";
-import { UploadContainer } from "./containers/UploadContainer.tsx";
-import type { Scheduler } from "./containers/usePolledResource.ts";
+import type { ApiClient } from "../sections/transcription/web/api/client.ts";
+import { RecordingDetailContainer } from "../sections/transcription/web/containers/RecordingDetailContainer.tsx";
+import { RecordingsListContainer } from "../sections/transcription/web/containers/RecordingsListContainer.tsx";
+import { UploadContainer } from "../sections/transcription/web/containers/UploadContainer.tsx";
+import type { Scheduler } from "../sections/transcription/web/containers/usePolledResource.ts";
 import { HOME_HREF, navigate, recordingHref, useHashRoute } from "./hash-route.ts";
-import type { ReadDuration } from "./media-duration.ts";
+import type { ReadDuration } from "../sections/transcription/web/media-duration.ts";
 
 interface AppProps {
   api: ApiClient;

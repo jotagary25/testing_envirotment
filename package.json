@@ -8,8 +8,8 @@
     "start": "bun src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun run test:server && bun run test:web",
-    "test:server": "bun test src/transcription src/engines src/audio src/storage src/http",
-    "test:web": "bun test --preload ./src/web/test/setup.ts src/web"
+    "test:server": "bun test --path-ignore-patterns='**/web/**' src",
+    "test:web": "bun test --preload ./src/web/test/setup.ts web/"
   },
   "dependencies": {
     "react": "^19.3.1",
