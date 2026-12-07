@@ -5,6 +5,7 @@ import type { AccountStore, NewSession, StoredSession, User } from "./accounts.t
 export class MemoryAccountStore implements AccountStore {
   readonly #users: User[] = [];
   readonly #sessions = new Map<string, NewSession>();
+  readonly #devices = new Set<string>();
 
   async ensureUser(username: string, role: User["role"]): Promise<User> {
     let user = this.#users.find(candidate => candidate.username === username);
@@ -39,6 +40,19 @@ export class MemoryAccountStore implements AccountStore {
       }
     }
     return removed;
+  }
+
+  async rememberDevice(tokenHash: string, _userId: string): Promise<void> {
+    this.#devices.add(tokenHash);
+  }
+
+  async isKnownDevice(tokenHash: string): Promise<boolean> {
+    return this.#devices.has(tokenHash);
+  }
+
+  /** Every stored device hash, for tests that check what is kept. */
+  storedDeviceHashes(): string[] {
+    return [...this.#devices];
   }
 
   /** Every stored token hash, for tests that check what is kept. */

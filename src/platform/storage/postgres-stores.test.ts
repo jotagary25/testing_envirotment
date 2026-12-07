@@ -26,7 +26,7 @@ if (!url) {
   afterAll(() => sql.close());
 
   const emptied = async () => {
-    await sql`TRUNCATE users, sessions, activity_log, service_keys CASCADE`;
+    await sql`TRUNCATE users, sessions, known_devices, activity_log, service_keys CASCADE`;
   };
 
   describeAccountStore("PostgresAccountStore", async () => {

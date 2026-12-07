@@ -4,7 +4,7 @@
  * made the browser send.
  */
 
-import type { ActivityLog } from "../activity/activity-log.ts";
+import { neverFailing, type ActivityLog } from "../activity/activity-log.ts";
 import {
   HttpError,
   answering,
@@ -28,29 +28,32 @@ export interface Guard {
   protect(section: string | null, routes: SectionRoutes): ServerRoutes;
   /** Throws 403 for a change that did not come from the app's own page. */
   assertSameOrigin(request: Request): void;
+  /**
+   * The answer for an address nothing serves, for `Bun.serve`'s `fetch`: under `/backstage`
+   * it says nothing without a session, like every address there.
+   */
+  notFound(request: Request): Promise<Response>;
 }
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export function createGuard(options: GuardOptions): Guard {
-  const { auth, activity, appUrl } = options;
+  const { auth, appUrl } = options;
+  // Writing the log never fails what the user did, whatever log this guard was given.
+  const activity = neverFailing(options.activity);
 
   /**
    * A browser states the origin of the page behind every change it sends. The
    * session cookie is already withheld from other sites; this also refuses the
-   * request itself. A request without the header does not come from a page.
+   * request itself. The origin has to be the address this request was sent to
+   * (scheme, host and port), or the address the app is published at. A request
+   * without the header does not come from a page.
    */
   function assertSameOrigin(request: Request): void {
     if (SAFE_METHODS.has(request.method)) return;
     const origin = request.headers.get("origin");
     if (origin === null) return;
-    let host: string | null = null;
-    try {
-      host = new URL(origin).host;
-    } catch {
-      // An origin that is not an address (e.g. "null") is not the app.
-    }
-    if (host !== null && (host === request.headers.get("host") || origin === appUrl?.origin)) return;
+    if (origin === new URL(request.url).origin || origin === appUrl?.origin) return;
     throw new HttpError(
       403,
       "This request did not come from the app's own page. If the app is behind a proxy, set APP_URL to the address you open it at.",
@@ -87,5 +90,12 @@ export function createGuard(options: GuardOptions): Guard {
     return guarded;
   }
 
-  return { protect, assertSameOrigin };
+  async function notFound(request: Request): Promise<Response> {
+    const hidden = new URL(request.url).pathname.startsWith("/backstage/") && !(await auth.authenticate(request));
+    return hidden
+      ? Response.json({ error: "Sign in to continue." }, { status: 401 })
+      : Response.json({ error: "Not found." }, { status: 404 });
+  }
+
+  return { protect, assertSameOrigin, notFound };
 }

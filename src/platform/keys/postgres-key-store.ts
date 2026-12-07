@@ -50,10 +50,17 @@ export class PostgresKeyStore implements KeyStore {
     return (rows as KeyRow[]).map(toStoredKey);
   }
 
-  async setSecret(service: string, secret: string | null, updatedBy: string, at: Date): Promise<StoredKey | null> {
+  async setSecret(
+    service: string,
+    secret: string | null,
+    updatedBy: string,
+    at: Date,
+    options: { onlyIfNeverSet?: boolean } = {},
+  ): Promise<StoredKey | null> {
+    const anyState = !options.onlyIfNeverSet;
     const [row] = await this.#sql`
       UPDATE service_keys SET secret = ${secret}, updated_by = ${updatedBy}, updated_at = ${at}
-      WHERE service = ${service}
+      WHERE service = ${service} AND (${anyState} OR updated_at IS NULL)
       RETURNING service, name, sections, secret, updated_at, updated_by`;
     return row ? toStoredKey(row as KeyRow) : null;
   }

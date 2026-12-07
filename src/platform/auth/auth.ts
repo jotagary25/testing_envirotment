@@ -10,10 +10,15 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { HttpError } from "../http/routes.ts";
 import type { AccountStore, User } from "./accounts.ts";
-import type { SignInLimiter } from "./sign-in-limit.ts";
+import { createSignInLimiter, type SignInLimiter } from "./sign-in-limit.ts";
 
 export const SESSION_COOKIE = "lab_session";
+/** Marks a browser the user has signed in from. It is not a session and opens nothing. */
+export const DEVICE_COOKIE = "lab_device";
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const DEVICE_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+/** The only address the device cookie is sent to. */
+const SIGN_IN_PATH = "/backstage/session";
 
 export interface AuthOptions {
   accounts: AccountStore;
@@ -25,7 +30,13 @@ export interface AuthOptions {
   secret: string;
   /** True when the app is published on HTTPS: the cookie is then never sent over plain HTTP. */
   secureCookies: boolean;
+  /** Limits the attempts of browsers that have never signed in, per address and overall. */
   limiter: SignInLimiter;
+  /**
+   * Limits the attempts of each browser that has signed in before, on its own. Without it,
+   * anyone could keep the user out by failing on purpose until the other limit holds everyone.
+   */
+  knownDeviceLimiter?: SignInLimiter;
   now?: () => Date;
 }
 
@@ -37,8 +48,16 @@ export interface Credentials {
 export interface Auth {
   /** The admin user's name. */
   readonly username: string;
-  /** Opens a session. Throws `HttpError` 401 for wrong credentials and 429 while the address is held back. */
-  signIn(credentials: Credentials, address: string | null): Promise<{ user: User; cookie: string }>;
+  /**
+   * Opens a session. Throws `HttpError` 401 for wrong credentials and 429 while the attempt is held back.
+   * `deviceToken` is the request's device cookie, if any. `deviceCookie` is set when the browser was not
+   * known yet: it has to be sent back so the browser is remembered.
+   */
+  signIn(
+    credentials: Credentials,
+    address: string | null,
+    deviceToken?: string | null,
+  ): Promise<{ user: User; cookie: string; deviceCookie: string | null }>;
   /** The user the request's session belongs to, or null. */
   authenticate(request: Request): Promise<User | null>;
   /** Ends the request's session, if it has one. `cookie` clears it in the browser. */
@@ -52,12 +71,17 @@ function sameText(given: string, expected: string): boolean {
   return timingSafeEqual(sha256(given), sha256(expected));
 }
 
-function tokenFrom(request: Request): string | null {
+function cookieFrom(request: Request, name: string): string | null {
   for (const pair of (request.headers.get("cookie") ?? "").split(";")) {
     const separator = pair.indexOf("=");
-    if (separator > 0 && pair.slice(0, separator).trim() === SESSION_COOKIE) return pair.slice(separator + 1).trim() || null;
+    if (separator > 0 && pair.slice(0, separator).trim() === name) return pair.slice(separator + 1).trim() || null;
   }
   return null;
+}
+
+/** The request's device cookie, to pass to `signIn`. */
+export function deviceTokenFrom(request: Request): string | null {
+  return cookieFrom(request, DEVICE_COOKIE);
 }
 
 function waitText(milliseconds: number): string {
@@ -66,16 +90,24 @@ function waitText(milliseconds: number): string {
 }
 
 export async function createAuth(options: AuthOptions): Promise<Auth> {
+  for (const [name, value] of [["user name", options.username], ["password", options.password], ["secret", options.secret]] as const) {
+    if (!value) throw new Error(`The ${name} of sign-in cannot be empty.`);
+  }
   const { accounts, limiter } = options;
   const now = options.now ?? (() => new Date());
+  const knownDeviceLimiter =
+    options.knownDeviceLimiter ??
+    createSignInLimiter({ maxFailuresOverall: Number.POSITIVE_INFINITY, now: () => now().getTime() });
   const admin = await accounts.ensureUser(options.username, "admin");
   // Sessions carry this fingerprint, so changing the password ends every session opened with the old one.
   const credential = createHmac("sha256", options.secret).update(`password:${options.password}`).digest("hex");
-  const attributes = `Path=/; HttpOnly; SameSite=Strict${options.secureCookies ? "; Secure" : ""}`;
+  const secure = options.secureCookies ? "; Secure" : "";
+  const attributes = `Path=/; HttpOnly; SameSite=Strict${secure}`;
+  const deviceAttributes = `Path=${SIGN_IN_PATH}; HttpOnly; SameSite=Strict${secure}`;
   const hashOf = (token: string) => sha256(token).toString("hex");
 
   async function sessionOf(request: Request) {
-    const token = tokenFrom(request);
+    const token = cookieFrom(request, SESSION_COOKIE);
     if (!token) return null;
     const session = await accounts.findSession(hashOf(token));
     if (!session || session.expiresAt <= now() || session.credential !== credential) return null;
@@ -85,8 +117,14 @@ export async function createAuth(options: AuthOptions): Promise<Auth> {
   return {
     username: options.username,
 
-    async signIn(credentials, address) {
-      const waitMs = limiter.retryAfterMs(address);
+    async signIn(credentials, address, deviceToken = null) {
+      // A browser that signed in before answers to its own limit, so other people's failures cannot hold it back.
+      const deviceHash = deviceToken ? hashOf(deviceToken) : null;
+      const known = deviceHash !== null && (await accounts.isKnownDevice(deviceHash));
+      const attempts = known ? knownDeviceLimiter : limiter;
+      const client = known ? deviceHash : address;
+
+      const waitMs = attempts.retryAfterMs(client);
       if (waitMs > 0) {
         throw new HttpError(429, `Too many failed attempts. Try again in ${waitText(waitMs)}.`, {
           "retry-after": String(Math.ceil(waitMs / 1000)),
@@ -96,16 +134,24 @@ export async function createAuth(options: AuthOptions): Promise<Auth> {
       const userMatches = sameText(credentials.username, options.username);
       const passwordMatches = sameText(credentials.password, options.password);
       if (!userMatches || !passwordMatches) {
-        limiter.recordFailure(address);
+        attempts.recordFailure(client);
         throw new HttpError(401, "Wrong user or password.");
       }
-      limiter.recordSuccess(address);
+      attempts.recordSuccess(client);
 
       const token = randomBytes(32).toString("base64url");
       const expiresAt = new Date(now().getTime() + SESSION_TTL_MS);
-      await accounts.deleteSessionsExpiredBefore(now());
       await accounts.createSession({ tokenHash: hashOf(token), userId: admin.id, credential, expiresAt });
-      return { user: admin, cookie: `${SESSION_COOKIE}=${token}; ${attributes}; Max-Age=${SESSION_TTL_MS / 1000}` };
+      // Housekeeping only: failing to clear old sessions must not undo a sign-in that already succeeded.
+      await accounts.deleteSessionsExpiredBefore(now()).catch(error => console.error("Could not clear expired sessions:", error));
+
+      let deviceCookie: string | null = null;
+      if (!known) {
+        const device = randomBytes(32).toString("base64url");
+        await accounts.rememberDevice(hashOf(device), admin.id);
+        deviceCookie = `${DEVICE_COOKIE}=${device}; ${deviceAttributes}; Max-Age=${DEVICE_TTL_MS / 1000}`;
+      }
+      return { user: admin, cookie: `${SESSION_COOKIE}=${token}; ${attributes}; Max-Age=${SESSION_TTL_MS / 1000}`, deviceCookie };
     },
 
     async authenticate(request) {

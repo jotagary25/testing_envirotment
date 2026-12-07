@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { MemoryActivityLog } from "../activity/activity-log.ts";
-import { createAuth, SESSION_COOKIE } from "../auth/auth.ts";
+import { MemoryActivityLog, type ActivityLog } from "../activity/activity-log.ts";
+import { createAuth, DEVICE_COOKIE, SESSION_COOKIE } from "../auth/auth.ts";
 import { createGuard } from "../auth/guard.ts";
 import { MemoryAccountStore } from "../auth/memory-accounts.ts";
 import { createSignInLimiter } from "../auth/sign-in-limit.ts";
@@ -35,9 +35,9 @@ const notesRoutes: SectionRoutes = {
   },
 };
 
-async function start(appUrl: URL | null = null) {
+async function start(appUrl: URL | null = null, log: ActivityLog = new MemoryActivityLog()) {
   await server?.stop(true);
-  activity = new MemoryActivityLog();
+  activity = log as MemoryActivityLog;
   keyStore = new MemoryKeyStore();
   const auth = await createAuth({
     accounts: new MemoryAccountStore(),
@@ -59,7 +59,7 @@ async function start(appUrl: URL | null = null) {
   server = Bun.serve({
     port: 0,
     routes: { ...createPlatformRoutes({ auth, guard, vault, activity }), ...guard.protect("notes", notesRoutes) },
-    fetch: () => Response.json({ error: "Not found." }, { status: 404 }),
+    fetch: guard.notFound,
   });
 }
 
@@ -132,6 +132,17 @@ describe("the session", () => {
     expect(await actions()).toEqual([]);
   });
 
+  test.each([
+    ["with its size declared", () => "x".repeat(100_000)],
+    ["sent as a stream without a declared size", () => new Response("x".repeat(100_000)).body!],
+  ] as Array<[string, () => BodyInit]>)("an oversized sign-in body %s is refused without being taken in", async (_case, body) => {
+    const response = await call("/backstage/session", { method: "POST", headers: { "content-type": "application/json" }, body: body() });
+
+    expect(response.status).toBe(413);
+    expect(((await response.json()) as { error: string }).error).toContain("too large");
+    expect(await actions()).toEqual([]);
+  });
+
   test("after repeated failures further attempts must wait, and the hold is logged once", async () => {
     for (let attempt = 0; attempt < 3; attempt += 1) await signIn("wrong-password-000");
 
@@ -153,6 +164,40 @@ describe("the session", () => {
     expect(hold).toMatchObject({ user: null, section: null });
     expect(hold!.address).toMatch(/127\.0\.0\.1|::1/);
     expect(hold!.details.retryAfterSeconds).toBeGreaterThan(0);
+  });
+
+  test("a first sign-in also marks the browser as known, with a cookie that is not the session", async () => {
+    const response = await signIn();
+
+    const cookies = response.headers.getSetCookie();
+    expect(cookies.map(cookie => cookie.split("=")[0])).toEqual([SESSION_COOKIE, DEVICE_COOKIE]);
+    expect(cookies[1]).toContain("Path=/backstage/session");
+    expect(cookies[1]).toContain("HttpOnly");
+    const deviceOnly = { cookie: cookies[1]!.split(";")[0]! };
+    expect((await call("/backstage/session", { headers: deviceOnly })).status).toBe(401);
+    expect((await call("/backstage/keys", { headers: deviceOnly })).status).toBe(401);
+  });
+
+  test("a known browser signs in while everyone else is held back, and is not marked again", async () => {
+    const device = { cookie: (await signIn()).headers.getSetCookie()[1]!.split(";")[0]! };
+    for (let attempt = 0; attempt < 3; attempt += 1) await signIn("wrong-password-000");
+    expect((await signIn()).status).toBe(429);
+
+    const response = await call("/backstage/session", json({ username: "gary", password: PASSWORD }, { headers: device }));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie().map(cookie => cookie.split("=")[0])).toEqual([SESSION_COOKIE]);
+  });
+
+  test("signing out keeps the browser known", async () => {
+    const signedInResponse = await signIn();
+    const [session, device] = signedInResponse.headers.getSetCookie().map(cookie => cookie.split(";")[0]!);
+
+    const response = await call("/backstage/session", { method: "DELETE", headers: { cookie: `${session}; ${device}` } });
+
+    expect(response.headers.getSetCookie().map(cookie => cookie.split("=")[0])).toEqual([SESSION_COOKIE]);
+    for (let attempt = 0; attempt < 3; attempt += 1) await signIn("wrong-password-000");
+    expect((await call("/backstage/session", json({ username: "gary", password: PASSWORD }, { headers: { cookie: device! } }))).status).toBe(200);
   });
 
   test("signing out ends the session, clears the cookie and is logged", async () => {
@@ -186,6 +231,16 @@ describe("requests another site makes the browser send", () => {
     expect([save.status, signOut.status, attempt.status]).toEqual([403, 403, 403]);
     expect(((await save.json()) as { error: string }).error).toContain("APP_URL");
     expect((await call("/backstage/session", { headers: session })).status).toBe(200);
+    expect((await keyStore.list())[0]!.secret).toBeNull();
+  });
+
+  test("the same host under another scheme is another origin", async () => {
+    const session = await signedIn();
+    const httpsTwin = server.url.origin.replace("http://", "https://");
+
+    const response = await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: { ...session, origin: httpsTwin } }));
+
+    expect(response.status).toBe(403);
     expect((await keyStore.list())[0]!.secret).toBeNull();
   });
 
@@ -302,6 +357,49 @@ describe("service keys", () => {
     const session = await signedIn();
 
     expect((await call("/backstage/keys/openai", { method: "DELETE", headers: session })).status).toBe(404);
+  });
+});
+
+describe("addresses that do not exist", () => {
+  test("under /backstage they say nothing without a session, and are not found with one", async () => {
+    const session = await signedIn();
+
+    const signedOut = await Promise.all([call("/backstage/nothing"), call("/backstage/keys/assemblyai/extra", { method: "POST" })]);
+    const withSession = await call("/backstage/nothing", { headers: session });
+
+    expect(signedOut.map(response => response.status)).toEqual([401, 401]);
+    expect(await signedOut[0]!.json()).toEqual({ error: "Sign in to continue." });
+    expect(withSession.status).toBe(404);
+    expect(await withSession.json()).toEqual({ error: "Not found." });
+  });
+
+  test("outside /backstage they are simply not found", async () => {
+    const response = await call("/somewhere-else");
+
+    expect(response.status).toBe(404);
+  });
+});
+
+describe("when the activity log cannot be written", () => {
+  const brokenLog: ActivityLog = {
+    record: async () => {
+      throw new Error("activity_log is unavailable");
+    },
+    recent: async () => [],
+  };
+
+  test("what the user does still happens: sign-in, a key change, a section's action and sign-out", async () => {
+    await start(null, brokenLog);
+
+    const signedInResponse = await signIn();
+    const session = { cookie: signedInResponse.headers.get("set-cookie")!.split(";")[0]! };
+    const failed = await signIn("wrong-password-000");
+    const saved = await call("/backstage/keys/assemblyai", json({ key: KEY }, { method: "PUT", headers: session }));
+    const noted = await call("/backstage/notes/n-1", json({}, { method: "PUT", headers: session }));
+    const signedOut = await call("/backstage/session", { method: "DELETE", headers: session });
+
+    expect([signedInResponse.status, failed.status, saved.status, noted.status, signedOut.status]).toEqual([200, 401, 200, 200, 204]);
+    expect((await keyStore.list())[0]!.secret).not.toBeNull();
   });
 });
 

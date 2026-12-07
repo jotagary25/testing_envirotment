@@ -33,7 +33,7 @@ export class MemoryActivityLog implements ActivityLog {
   }
 
   async recent(limit: number): Promise<StoredActivity[]> {
-    return this.#entries.slice(-limit).reverse();
+    return limit > 0 ? this.#entries.slice(-limit).reverse() : [];
   }
 }
 

@@ -28,19 +28,26 @@ export class InvalidKeyError extends Error {
   override name = "InvalidKeyError";
 }
 
+export interface EnvironmentImport {
+  /** The services whose key was taken from the environment. */
+  imported: string[];
+  /** The environment variables whose value cannot be a key and was left out. */
+  skipped: string[];
+}
+
 export interface Vault {
   list(): Promise<ServiceKeyView[]>;
   /** Sets or replaces a key. Throws `UnknownServiceError` or `InvalidKeyError`. */
   save(service: string, key: string, by: string): Promise<ServiceKeyView>;
-  /** Removes a key. Throws `UnknownServiceError`. */
-  remove(service: string, by: string): Promise<ServiceKeyView>;
+  /** Removes a key; `removed` is false when the service had none, and then nothing changes. Throws `UnknownServiceError`. */
+  remove(service: string, by: string): Promise<{ view: ServiceKeyView; removed: boolean }>;
   /** The key itself, for the code that calls the service. Null when there is none or it cannot be opened. */
   read(service: string): Promise<string | null>;
   /**
    * Stores the keys still present in the environment, for services whose key was
-   * never set or removed in the app. Returns the services imported.
+   * never set or removed in the app. Safe to run from several app instances at once.
    */
-  importFromEnvironment(environment: Record<string, string | undefined>): Promise<string[]>;
+  importFromEnvironment(environment: Record<string, string | undefined>): Promise<EnvironmentImport>;
 }
 
 export interface VaultOptions {
@@ -49,6 +56,11 @@ export interface VaultOptions {
   /** Every service of every section, in display order. */
   services: readonly ServiceDefinition[];
   now?: () => Date;
+  /**
+   * Told once per service when its stored key cannot be opened (the app's secret
+   * changed): to the app that key looks missing, and only this says why.
+   */
+  onUnreadable?: (service: string) => void;
 }
 
 const MAX_KEY_LENGTH = 512;
@@ -66,19 +78,28 @@ function catalogOf(services: readonly ServiceDefinition[]): CatalogEntry[] {
   return [...entries.values()];
 }
 
-/** The first and last characters only; a short key shows fewer, so most of it always stays hidden. */
+/** The first and last characters only, and never more than half of the key. */
 function previewOf(key: string): string {
-  const shown = key.length >= 12 ? 4 : key.length >= 8 ? 2 : 0;
+  const shown = key.length >= 16 ? 4 : key.length >= 8 ? 2 : 0;
   return shown === 0 ? "…" : `${key.slice(0, shown)}…${key.slice(-shown)}`;
+}
+
+function warnUnreadable(service: string): void {
+  console.warn(
+    `The stored key of "${service}" cannot be opened with the current APP_SECRET, so it counts as missing. Save it again in Settings.`,
+  );
 }
 
 export async function createVault(options: VaultOptions): Promise<Vault> {
   const { store, cipher } = options;
   const now = options.now ?? (() => new Date());
+  const onUnreadable = options.onUnreadable ?? warnUnreadable;
   const catalog = catalogOf(options.services);
   const known = new Set(catalog.map(entry => entry.service));
+  const reportedUnreadable = new Set<string>();
   await store.syncCatalog(catalog);
 
+  const unknown = (service: string) => new UnknownServiceError(`There is no service called "${service}".`);
   const storedKeys = async () => (await store.list()).filter(row => known.has(row.service));
 
   async function open(row: StoredKey): Promise<string | null> {
@@ -86,8 +107,12 @@ export async function createVault(options: VaultOptions): Promise<Vault> {
     try {
       return await cipher.open(row.secret, row.service);
     } catch (error) {
-      if (error instanceof UnreadableSecretError) return null;
-      throw error;
+      if (!(error instanceof UnreadableSecretError)) throw error;
+      if (!reportedUnreadable.has(row.service)) {
+        reportedUnreadable.add(row.service);
+        onUnreadable(row.service);
+      }
+      return null;
     }
   }
 
@@ -103,14 +128,6 @@ export async function createVault(options: VaultOptions): Promise<Vault> {
     };
   }
 
-  async function setKey(service: string, key: string | null, by: string): Promise<StoredKey> {
-    if (!known.has(service)) throw new UnknownServiceError(`There is no service called "${service}".`);
-    const secret = key === null ? null : await cipher.seal(key, service);
-    const row = await store.setSecret(service, secret, by, now());
-    if (!row) throw new UnknownServiceError(`There is no service called "${service}".`);
-    return row;
-  }
-
   function checked(key: string): string {
     const trimmed = key.trim();
     if (!trimmed) throw new InvalidKeyError("Write the key to save.");
@@ -123,11 +140,22 @@ export async function createVault(options: VaultOptions): Promise<Vault> {
     list: async () => Promise.all((await storedKeys()).map(view)),
 
     async save(service, key, by) {
-      if (!known.has(service)) throw new UnknownServiceError(`There is no service called "${service}".`);
-      return view(await setKey(service, checked(key), by));
+      if (!known.has(service)) throw unknown(service);
+      const row = await store.setSecret(service, await cipher.seal(checked(key), service), by, now());
+      if (!row) throw unknown(service);
+      reportedUnreadable.delete(service);
+      return view(row);
     },
 
-    remove: async (service, by) => view(await setKey(service, null, by)),
+    async remove(service, by) {
+      const current = known.has(service) ? (await storedKeys()).find(row => row.service === service) : undefined;
+      if (!current) throw unknown(service);
+      if (current.secret === null) return { view: await view(current), removed: false };
+      const row = await store.setSecret(service, null, by, now());
+      if (!row) throw unknown(service);
+      reportedUnreadable.delete(service);
+      return { view: await view(row), removed: true };
+    },
 
     async read(service) {
       const row = (await storedKeys()).find(candidate => candidate.service === service);
@@ -135,21 +163,27 @@ export async function createVault(options: VaultOptions): Promise<Vault> {
     },
 
     async importFromEnvironment(environment) {
-      const untouched = new Set((await storedKeys()).filter(row => row.updatedAt === null).map(row => row.service));
-      const imported: string[] = [];
+      const result: EnvironmentImport = { imported: [], skipped: [] };
+      const seen = new Set<string>();
       for (const service of options.services) {
-        const key = service.legacyVariable ? environment[service.legacyVariable]?.trim() : undefined;
-        if (!key || !untouched.has(service.id)) continue;
+        const value = service.legacyVariable ? environment[service.legacyVariable]?.trim() : undefined;
+        if (!value || seen.has(service.id)) continue;
+        seen.add(service.id);
+        let key: string;
         try {
-          await setKey(service.id, checked(key), ENVIRONMENT_AUTHOR);
+          key = checked(value);
         } catch (error) {
           if (!(error instanceof InvalidKeyError)) throw error;
+          result.skipped.push(service.legacyVariable!);
           continue;
         }
-        untouched.delete(service.id);
-        imported.push(service.id);
+        // The store sets it only if no key was ever set or removed, so two instances cannot both import it.
+        const row = await store.setSecret(service.id, await cipher.seal(key, service.id), ENVIRONMENT_AUTHOR, now(), {
+          onlyIfNeverSet: true,
+        });
+        if (row) result.imported.push(service.id);
       }
-      return imported;
+      return result;
     },
   };
 }

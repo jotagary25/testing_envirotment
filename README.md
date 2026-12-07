@@ -42,8 +42,8 @@ to `compose.yaml`.
 | --- | --- | --- |
 | `DATABASE_URL` | Yes | Where the PostgreSQL database is, in one line: user, password, server, port and database name. Example: `postgres://lab:the-password@db.example.com:5432/lab`. A password with special characters (`@`, `:`, `/`, `#`, `?`, `%`) has to be percent-encoded, for example `@` as `%40`. With Docker it may be left unset to use the local database of the `local-db` profile. |
 | `ADMIN_PASSWORD` | Yes | The password of the user `gary`. At least 12 characters. Changing it signs out every open session. |
-| `APP_SECRET` | Yes | A random text, at least 32 characters, that encrypts the service keys before they are stored in the database. Without it, anyone who can read the database or a backup of it could read your keys. Generate it once with `openssl rand -base64 48` and keep it: if it is lost or changed, the stored keys cannot be read and have to be typed again in Settings. |
-| `APP_URL` | When published | The address you open the app at, for example `https://lab.example.com`. With an `https` address the session cookie is only ever sent over HTTPS. It also tells the app which address its own page has when a proxy sits in front of it. Leave it unset while you only use the app on your machine. |
+| `APP_SECRET` | Yes | A random text, at least 32 characters, that encrypts the service keys before they are stored in the database. Without it, anyone who can read the database or a backup of it could read your keys. Generate it once with `openssl rand -base64 48` and keep it. It can be changed, but then the stored keys can no longer be read and have to be typed again in Settings (the app says so on start and on the keys screen), and every open session ends. |
+| `APP_URL` | When published | The address you open the app at, for example `https://lab.example.com`. With an `https` address the session cookie is only ever sent over HTTPS. Behind a proxy that serves HTTPS it is required: without it the app refuses every change (saving, uploading, signing in), because it cannot tell that the page it came from is its own. Leave it unset while you only use the app on your machine. |
 | `PORT` | No | The port the app is reached at. Default `3000`, which is why the local address is `http://127.0.0.1:3000`. Change it when another program already uses that port. |
 | `MEDIA_DIR` | No | The folder where uploaded recordings are kept; they can be large. With Docker, set it to a folder of the machine (an absolute path) to keep the recordings there; unset, Docker keeps them in a volume. Without Docker the default is `./data/media`. |
 | `ENABLE_DEMO_ENGINE` | No | Set to `1` to add a "Demo" transcription engine that returns a made-up transcript and contacts no provider. It lets you try the whole flow without a key and without spending credit. Leave it unset on a published app. |
@@ -61,9 +61,13 @@ There is one user, `gary`, with the role `admin`. The password lives only in the
 environment; it is never stored.
 
 - A session lasts 14 days and lives in a cookie that scripts cannot read.
-- After 5 wrong passwords from one address in 15 minutes, that address has to wait. Behind
-  a proxy every request arrives from the proxy's address, so the limit then applies to
-  everyone together.
+- After 5 wrong passwords from one address in 15 minutes, that address has to wait; so does
+  everyone once there are 50 from all addresses together. Behind a proxy every request
+  arrives from the proxy's address, so there the first limit already applies to everyone.
+- A browser you have signed in from before is remembered (a cookie that is not a session
+  and opens nothing). It has a limit of its own, 5 wrong passwords in 15 minutes, and is not
+  held back by anyone else's attempts: nobody can keep you out by failing on purpose. A
+  browser you have never signed in from is held back like any other while that goes on.
 - Nothing answers without a session: not the transcripts, not the recordings, not the keys.
 
 What the user does is stored in the `activity_log` table: signing in, each wrong password
@@ -78,7 +82,8 @@ SELECT at, username, action, target, details, address FROM activity_log ORDER BY
 ## Service keys
 
 **Settings → Service keys** lists every service the sections use, as `name → key`: the
-stored key, or "No key". A stored key only ever shows its first and last characters. Each
+stored key, or "No key". A stored key only ever shows its first and last characters, never
+more than half of it. Each
 service is tagged with the sections that use it, and the list can be filtered by section.
 
 Which services exist is decided by the app: each section declares the ones it uses. A key

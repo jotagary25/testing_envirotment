@@ -1,11 +1,11 @@
 /** The addresses described in `contract.ts`: the session and the service keys. */
 
-import type { ActivityLog } from "../activity/activity-log.ts";
-import type { Auth, Credentials } from "../auth/auth.ts";
+import { neverFailing, type ActivityLog } from "../activity/activity-log.ts";
+import { deviceTokenFrom, type Auth, type Credentials } from "../auth/auth.ts";
 import type { Guard } from "../auth/guard.ts";
 import { InvalidKeyError, UnknownServiceError, type Vault } from "../keys/vault.ts";
 import type { SessionView } from "./contract.ts";
-import { HttpError, answering, clientAddress, type ServerRoutes } from "./routes.ts";
+import { HttpError, answering, clientAddress, readSmallJson, type ServerRoutes } from "./routes.ts";
 
 export interface PlatformDependencies {
   auth: Auth;
@@ -16,11 +16,13 @@ export interface PlatformDependencies {
 
 /** Longer than any real user name or password; anything beyond is not a sign-in attempt. */
 const MAX_CREDENTIAL_LENGTH = 256;
+/** Room for a user name and a password, or for one service key, and little else. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 const isText = (value: unknown): value is string => typeof value === "string";
 
 async function credentialsFrom(request: Request): Promise<Credentials> {
-  const body = (await request.json().catch(() => null)) as { username?: unknown; password?: unknown } | null;
+  const body = (await readSmallJson(request, MAX_BODY_BYTES)) as { username?: unknown; password?: unknown } | null;
   const username = body?.username;
   const password = body?.password;
   if (!isText(username) || !isText(password) || username.length > MAX_CREDENTIAL_LENGTH || password.length > MAX_CREDENTIAL_LENGTH) {
@@ -41,7 +43,9 @@ async function answeringVault<Result>(action: () => Promise<Result>): Promise<Re
 }
 
 export function createPlatformRoutes(dependencies: PlatformDependencies): ServerRoutes {
-  const { auth, guard, vault, activity } = dependencies;
+  const { auth, guard, vault } = dependencies;
+  // Writing the log never fails what the user did, whatever log these routes were given.
+  const activity = neverFailing(dependencies.activity);
   const viewOf = (user: SessionView): SessionView => ({ username: user.username, role: user.role });
 
   /** Until when the hold of each address is already in the log. */
@@ -81,9 +85,11 @@ export function createPlatformRoutes(dependencies: PlatformDependencies): Server
         const credentials = await credentialsFrom(request);
         const address = clientAddress(request, server);
         try {
-          const { user, cookie } = await auth.signIn(credentials, address);
+          const { user, cookie, deviceCookie } = await auth.signIn(credentials, address, deviceTokenFrom(request));
           await activity.record({ user, action: "session.signed_in", section: null, target: null, details: {}, address });
-          return Response.json(viewOf(user), { headers: { "set-cookie": cookie } });
+          const headers = new Headers({ "set-cookie": cookie });
+          if (deviceCookie) headers.append("set-cookie", deviceCookie);
+          return Response.json(viewOf(user), { headers });
         } catch (error) {
           if (error instanceof HttpError && error.status === 429) await recordHold(address, error);
           // What was typed is not logged, since a password is sometimes typed as the user.
@@ -126,7 +132,7 @@ export function createPlatformRoutes(dependencies: PlatformDependencies): Server
     "/backstage/keys/:service": {
       PUT: async (request, context) => {
         const service = request.params.service as string;
-        const body = (await request.json().catch(() => null)) as { key?: unknown } | null;
+        const body = (await readSmallJson(request, MAX_BODY_BYTES)) as { key?: unknown } | null;
         if (!isText(body?.key)) throw new HttpError(400, 'Send { "key": "<the key>" }.');
         const key = body.key;
         const view = await answeringVault(() => vault.save(service, key, context.user.username));
@@ -135,8 +141,8 @@ export function createPlatformRoutes(dependencies: PlatformDependencies): Server
       },
       DELETE: async (request, context) => {
         const service = request.params.service as string;
-        const view = await answeringVault(() => vault.remove(service, context.user.username));
-        await context.log("keys.removed", { target: service });
+        const { view, removed } = await answeringVault(() => vault.remove(service, context.user.username));
+        if (removed) await context.log("keys.removed", { target: service });
         return Response.json(view);
       },
     },

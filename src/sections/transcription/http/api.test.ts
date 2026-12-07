@@ -125,7 +125,7 @@ describe("uploading a recording", () => {
     const response = await upload({ engine: "soniox" });
 
     expect(response.status).toBe(400);
-    expect(((await response.json()) as { error: string }).error).toBe("Soniox is not configured: its key is missing. Add it in Settings.");
+    expect(((await response.json()) as { error: string }).error).toBe("Soniox is not configured: its key is missing or can no longer be read. Set it in Settings.");
     expect(started).toEqual([]);
   });
 

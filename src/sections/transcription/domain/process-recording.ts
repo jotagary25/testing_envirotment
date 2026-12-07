@@ -29,7 +29,7 @@ export async function processRecording(id: string, dependencies: PipelineDepende
     if (!recording) return;
     const engine = await dependencies.engines.get(recording.engine);
     if (!engine) {
-      await store.setStatus(id, "failed", `The ${recording.engine} engine is not configured: its key is missing. Add it in Settings.`);
+      await store.setStatus(id, "failed", `The ${recording.engine} engine is not configured: its key is missing or can no longer be read. Set it in Settings.`);
       return;
     }
 

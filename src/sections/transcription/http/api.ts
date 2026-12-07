@@ -77,7 +77,7 @@ export function createApiRoutes(dependencies: ApiDependencies): SectionRoutes {
     const engine = (await dependencies.engines.options()).find(option => option.id === engineId);
     if (!engine) throw new HttpError(400, `Unknown engine: ${engineId}.`);
     if (!engine.configured) {
-      throw new HttpError(400, `${engine.label} is not configured: its key is missing. Add it in Settings.`);
+      throw new HttpError(400, `${engine.label} is not configured: its key is missing or can no longer be read. Set it in Settings.`);
     }
 
     const language = String(form.get("language") || "es").trim() || "es";

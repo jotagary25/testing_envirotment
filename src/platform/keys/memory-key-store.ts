@@ -26,9 +26,15 @@ export class MemoryKeyStore implements KeyStore {
       .map(({ position: _position, ...row }) => structuredClone(row));
   }
 
-  async setSecret(service: string, secret: string | null, updatedBy: string, at: Date): Promise<StoredKey | null> {
+  async setSecret(
+    service: string,
+    secret: string | null,
+    updatedBy: string,
+    at: Date,
+    options: { onlyIfNeverSet?: boolean } = {},
+  ): Promise<StoredKey | null> {
     const row = this.#rows.get(service);
-    if (!row) return null;
+    if (!row || (options.onlyIfNeverSet && row.updatedAt !== null)) return null;
     Object.assign(row, { secret, updatedBy, updatedAt: new Date(at) });
     const { position: _position, ...stored } = row;
     return structuredClone(stored);

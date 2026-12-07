@@ -56,4 +56,15 @@ export class PostgresAccountStore implements AccountStore {
     const removed = await this.#sql`DELETE FROM sessions WHERE expires_at < ${instant} RETURNING 1`;
     return removed.length;
   }
+
+  async rememberDevice(tokenHash: string, userId: string): Promise<void> {
+    await this.#sql`
+      INSERT INTO known_devices (token_hash, user_id) VALUES (${tokenHash}, ${userId})
+      ON CONFLICT (token_hash) DO NOTHING`;
+  }
+
+  async isKnownDevice(tokenHash: string): Promise<boolean> {
+    const [row] = await this.#sql`SELECT 1 FROM known_devices WHERE token_hash = ${tokenHash}`;
+    return row !== undefined;
+  }
 }

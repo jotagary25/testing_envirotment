@@ -40,6 +40,16 @@ export function describeAccountStore(name: string, makeStore: () => Promise<Acco
       expect(await store.findSession("hash-1")).toBeNull();
     });
 
+    test("a remembered device is known afterwards; any other is not", async () => {
+      const user = await store.ensureUser("gary", "admin");
+
+      await store.rememberDevice("device-hash-1", user.id);
+      await store.rememberDevice("device-hash-1", user.id);
+
+      expect(await store.isKnownDevice("device-hash-1")).toBe(true);
+      expect(await store.isKnownDevice("device-hash-2")).toBe(false);
+    });
+
     test("only the sessions that expired before the instant are removed", async () => {
       const user = await store.ensureUser("gary", "admin");
       const instant = new Date("2026-12-07T12:00:00.000Z");
@@ -83,6 +93,7 @@ export function describeActivityLog(name: string, makeLog: () => Promise<{ log: 
       expect(latest!.at).toBeInstanceOf(Date);
       expect(earlier).toMatchObject({ user: null, action: "session.sign_in_failed", details: { username: "root" }, address: "10.0.0.9" });
       expect(await log.recent(1)).toHaveLength(1);
+      expect(await log.recent(0)).toEqual([]);
     });
   });
 }
@@ -120,6 +131,21 @@ export function describeKeyStore(name: string, makeStore: () => Promise<KeyStore
       const removed = await store.setSecret("soniox", null, "gary", later);
       expect(removed).toMatchObject({ service: "soniox", secret: null, updatedAt: later });
       expect((await store.list())[1]).toEqual(removed!);
+    });
+
+    test("a key can be set on the condition that none was ever set or removed", async () => {
+      await store.syncCatalog(catalog);
+
+      const first = await store.setSecret("soniox", "first", "environment", AT, { onlyIfNeverSet: true });
+      const second = await store.setSecret("soniox", "second", "environment", AT, { onlyIfNeverSet: true });
+      await store.setSecret("assemblyai", "typed", "gary", AT);
+      await store.setSecret("assemblyai", null, "gary", AT);
+      const afterRemoval = await store.setSecret("assemblyai", "again", "environment", AT, { onlyIfNeverSet: true });
+
+      expect(first).toMatchObject({ service: "soniox", secret: "first" });
+      expect(second).toBeNull();
+      expect(afterRemoval).toBeNull();
+      expect((await store.list()).map(row => row.secret)).toEqual([null, "first"]);
     });
 
     test("a service that is not stored cannot get a key", async () => {

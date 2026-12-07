@@ -53,4 +53,14 @@ export const PLATFORM_MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    id: "platform_004_known_devices",
+    statements: `
+      CREATE TABLE known_devices (
+        token_hash text PRIMARY KEY,
+        user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+    `,
+  },
 ];

@@ -28,4 +28,7 @@ export interface AccountStore {
   deleteSession(tokenHash: string): Promise<void>;
   /** Removes the sessions that expired before the instant; returns how many. */
   deleteSessionsExpiredBefore(instant: Date): Promise<number>;
+  /** Remembers a browser the user signed in from, by a hash of its device token. Remembering it twice changes nothing. */
+  rememberDevice(tokenHash: string, userId: string): Promise<void>;
+  isKnownDevice(tokenHash: string): Promise<boolean>;
 }

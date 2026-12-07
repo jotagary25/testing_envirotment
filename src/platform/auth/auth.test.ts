@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { HttpError } from "../http/routes.ts";
-import { createAuth, SESSION_COOKIE, type Auth } from "./auth.ts";
+import { createAuth, DEVICE_COOKIE, SESSION_COOKIE, deviceTokenFrom, type Auth } from "./auth.ts";
 import { MemoryAccountStore } from "./memory-accounts.ts";
 import { createSignInLimiter } from "./sign-in-limit.ts";
 
@@ -19,6 +19,7 @@ function authWith(overrides: { password?: string; secureCookies?: boolean } = {}
     secret: SECRET,
     secureCookies: overrides.secureCookies ?? false,
     limiter: createSignInLimiter({ maxFailures: 3, now: () => now }),
+    knownDeviceLimiter: createSignInLimiter({ maxFailures: 3, maxFailuresOverall: Number.POSITIVE_INFINITY, now: () => now }),
     now: () => new Date(now),
   });
 }
@@ -164,5 +165,116 @@ describe("recognising a session", () => {
     const auth = await authWith();
 
     expect((await auth.signOut(new Request("http://lab.test/"))).user).toBeNull();
+  });
+});
+
+describe("a browser that has signed in before", () => {
+  const wrong = { username: "gary", password: "wrong-password" };
+  const right = { username: "gary", password: PASSWORD };
+
+  test("is remembered by a cookie of its own, sent only to the sign-in address, whose token is stored hashed", async () => {
+    const auth = await authWith();
+
+    const { deviceCookie } = await auth.signIn(right, "10.0.0.1");
+
+    expect(deviceCookie!.startsWith(`${DEVICE_COOKIE}=`)).toBe(true);
+    expect(attributesOf(deviceCookie!)).toEqual(["Path=/backstage/session", "HttpOnly", "SameSite=Strict", `Max-Age=${365 * 24 * 60 * 60}`]);
+    expect(tokenOf(deviceCookie!).length).toBeGreaterThanOrEqual(43);
+    expect(accounts.storedDeviceHashes()).toHaveLength(1);
+    expect(accounts.storedDeviceHashes()[0]).not.toBe(tokenOf(deviceCookie!));
+    expect(deviceTokenFrom(requestWith(deviceCookie!))).toBe(tokenOf(deviceCookie!));
+  });
+
+  test("is not held back when someone else's failures hold its address", async () => {
+    const auth = await authWith();
+    const { deviceCookie } = await auth.signIn(right, "10.0.0.1");
+    for (let attempt = 0; attempt < 3; attempt += 1) await rejection(auth.signIn(wrong, "10.0.0.1"));
+    expect((await rejection(auth.signIn(right, "10.0.0.1"))).status).toBe(429);
+
+    const again = await auth.signIn(right, "10.0.0.1", tokenOf(deviceCookie!));
+
+    expect(again.user.username).toBe("gary");
+    // Already known: no second device is stored and no new cookie is issued.
+    expect(again.deviceCookie).toBeNull();
+    expect(accounts.storedDeviceHashes()).toHaveLength(1);
+  });
+
+  test("is not held back when failures from many addresses hold everyone else", async () => {
+    const auth = await createAuth({
+      accounts,
+      username: "gary",
+      password: PASSWORD,
+      secret: SECRET,
+      secureCookies: false,
+      limiter: createSignInLimiter({ maxFailures: 3, maxFailuresOverall: 4, now: () => now }),
+      now: () => new Date(now),
+    });
+    const { deviceCookie } = await auth.signIn(right, "10.0.0.1");
+    for (let index = 0; index < 4; index += 1) await rejection(auth.signIn(wrong, `10.0.1.${index}`));
+    expect((await rejection(auth.signIn(right, "10.0.0.9"))).status).toBe(429);
+
+    expect((await auth.signIn(right, "10.0.0.9", tokenOf(deviceCookie!))).user.username).toBe("gary");
+  });
+
+  test("still has a limit of its own, which holds only that browser", async () => {
+    const auth = await authWith();
+    const first = tokenOf((await auth.signIn(right, "10.0.0.1")).deviceCookie!);
+    const second = tokenOf((await auth.signIn(right, "10.0.0.2")).deviceCookie!);
+    for (let attempt = 0; attempt < 3; attempt += 1) await rejection(auth.signIn(wrong, "10.0.0.1", first));
+
+    const held = await rejection(auth.signIn(right, "10.0.0.1", first));
+
+    expect(held.status).toBe(429);
+    expect(held.headers["retry-after"]).toBe(String(15 * 60));
+    expect((await auth.signIn(right, "10.0.0.1", second)).user.username).toBe("gary");
+    expect((await auth.signIn(right, "10.0.0.1")).user.username).toBe("gary");
+  });
+
+  test("a device cookie nobody issued gives no way around the limit", async () => {
+    const auth = await authWith();
+    for (let attempt = 0; attempt < 3; attempt += 1) await rejection(auth.signIn(wrong, "10.0.0.1", `forged-${attempt}`));
+
+    expect((await rejection(auth.signIn(right, "10.0.0.1", "forged-again"))).status).toBe(429);
+    expect(accounts.storedDeviceHashes()).toHaveLength(0);
+  });
+
+  test("the device cookie is no session: it opens nothing by itself", async () => {
+    const auth = await authWith();
+    const { deviceCookie } = await auth.signIn(right, "10.0.0.1");
+
+    expect(await auth.authenticate(requestWith(deviceCookie!))).toBeNull();
+    expect(await auth.authenticate(requestWith(`${SESSION_COOKIE}=${tokenOf(deviceCookie!)}`))).toBeNull();
+  });
+});
+
+describe("what sign-in does not depend on", () => {
+  test("a failure to clear old sessions does not stop a correct sign-in", async () => {
+    accounts.deleteSessionsExpiredBefore = async () => {
+      throw new Error("lock timeout");
+    };
+    const auth = await authWith();
+
+    const { user, cookie } = await auth.signIn({ username: "gary", password: PASSWORD }, null);
+
+    expect(user.username).toBe("gary");
+    expect(await auth.authenticate(requestWith(cookie))).toEqual(user);
+  });
+
+  test.each([
+    ["an empty password", { password: "" }],
+    ["an empty user name", { username: "" }],
+    ["an empty secret", { secret: "" }],
+  ])("sign-in cannot be set up with %s", async (_case, overrides) => {
+    const setUp = createAuth({
+      accounts,
+      username: "gary",
+      password: PASSWORD,
+      secret: SECRET,
+      secureCookies: false,
+      limiter: createSignInLimiter(),
+      ...overrides,
+    });
+
+    await expect(setUp).rejects.toThrow(/cannot be empty/);
   });
 });

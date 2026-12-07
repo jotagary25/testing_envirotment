@@ -60,10 +60,16 @@ const vault = await createVault({
   cipher: await createCipher(config.appSecret),
   services: [...TRANSCRIPTION_SERVICES],
 });
-for (const service of await vault.importFromEnvironment(process.env)) {
+const fromEnvironment = await vault.importFromEnvironment(process.env);
+for (const service of fromEnvironment.imported) {
   await activity.record({ user: null, action: "keys.imported_from_environment", section: null, target: service, details: {}, address: null });
   console.log(`Imported the ${service} key from the environment; it is now managed in Settings.`);
 }
+for (const variable of fromEnvironment.skipped) {
+  console.warn(`${variable} was not imported: its value cannot be a key (it has spaces or is too long). Set the key in Settings.`);
+}
+// Asking for every key once tells, at start, about any that the current APP_SECRET cannot open.
+await vault.list();
 
 // The Transcription section.
 const store = new PostgresRecordingStore(sql);
@@ -87,7 +93,7 @@ const server = Bun.serve({
       createApiRoutes({ store, engines, startProcessing, probeDurationMs, mediaDir: config.mediaDir }),
     ),
   },
-  fetch: () => Response.json({ error: "Not found." }, { status: 404 }),
+  fetch: guard.notFound,
 });
 
 const ready = (await engines.options()).filter(option => option.configured).map(option => option.label);

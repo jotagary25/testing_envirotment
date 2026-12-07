@@ -59,6 +59,36 @@ export function answering(handler: ServerHandler): ServerHandler {
   };
 }
 
+/**
+ * Reads a small JSON body. A body larger than `maxBytes` is refused with 413 as soon
+ * as that is known, without taking the rest in: the server accepts very large
+ * requests for uploads, and no other address should read one. Returns null for a
+ * body that is not JSON.
+ */
+export async function readSmallJson(request: Request, maxBytes: number): Promise<unknown> {
+  const tooLarge = () => new HttpError(413, `The request is too large: this address takes at most ${maxBytes} bytes.`);
+  if (Number(request.headers.get("content-length")) > maxBytes) throw tooLarge();
+  if (!request.body) return null;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = request.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /** The address the request came from, as the server sees it; behind a proxy this is the proxy's address. */
 export function clientAddress(request: Request, server: Bun.Server<undefined>): string | null {
   return server.requestIP(request)?.address ?? null;

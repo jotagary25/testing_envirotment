@@ -26,6 +26,16 @@ export interface KeyStore {
   syncCatalog(entries: readonly CatalogEntry[]): Promise<void>;
   /** Every stored service, in display order. */
   list(): Promise<StoredKey[]>;
-  /** Sets (or, with null, removes) a service's sealed key. Returns null for a service that is not stored. */
-  setSecret(service: string, secret: string | null, updatedBy: string, at: Date): Promise<StoredKey | null>;
+  /**
+   * Sets (or, with null, removes) a service's sealed key. Returns null for a service that is not stored.
+   * With `onlyIfNeverSet`, it also changes nothing and returns null when a key was ever set or removed
+   * before; the check and the change are one step, so of two callers only one succeeds.
+   */
+  setSecret(
+    service: string,
+    secret: string | null,
+    updatedBy: string,
+    at: Date,
+    options?: { onlyIfNeverSet?: boolean },
+  ): Promise<StoredKey | null>;
 }

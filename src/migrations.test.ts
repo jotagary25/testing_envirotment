@@ -25,6 +25,7 @@ describe("preparing a database", () => {
 
       expect(await tables()).toEqual([
         "activity_log",
+        "known_devices",
         "recordings",
         "schema_migrations",
         "service_keys",
@@ -72,6 +73,28 @@ describe("preparing a database", () => {
       expect(applied).toEqual({ count: ALL_MIGRATIONS.length });
     } finally {
       await sql.close();
+      await admin.unsafe(`DROP DATABASE "${name}"`);
+      await admin.close();
+    }
+  });
+
+  test.skipIf(!url)("several app instances starting together on an empty database all succeed", async () => {
+    const name = `race_${crypto.randomUUID().replaceAll("-", "")}`;
+    const admin = new SQL(Object.assign(new URL(url!), { pathname: "/postgres" }).toString());
+    await admin.unsafe(`CREATE DATABASE "${name}"`);
+    const address = Object.assign(new URL(url!), { pathname: `/${name}` }).toString();
+    // One connection pool per instance, as separate processes would have.
+    const instances = Array.from({ length: 6 }, () => new SQL(address));
+    try {
+      const outcomes = await Promise.allSettled(instances.map(sql => migrate(sql, ALL_MIGRATIONS)));
+
+      expect(outcomes.map(outcome => (outcome.status === "rejected" ? String(outcome.reason) : "ok"))).toEqual(
+        instances.map(() => "ok"),
+      );
+      const [applied] = await instances[0]!`SELECT count(*)::int AS count FROM schema_migrations`;
+      expect(applied).toEqual({ count: ALL_MIGRATIONS.length });
+    } finally {
+      await Promise.all(instances.map(sql => sql.close()));
       await admin.unsafe(`DROP DATABASE "${name}"`);
       await admin.close();
     }
